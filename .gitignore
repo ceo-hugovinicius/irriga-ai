@@ -13,3 +13,9 @@ Thumbs.db
 # Segredos / variáveis locais
 .env
 .env.local
+
+# Mídias pesadas (>100MB GitHub limit) e arquivos pessoais locais na lixeira temporária legacy/
+*.mp4
+legacy/compras-e-orcamentos/
+legacy/mapas-e-areas-sitio/
+legacy/midia-e-rascunhos/

@@ -19,6 +19,24 @@
  * ========================================================================== */
 const C = window.IrrigaCore;
 const KEY = 'irriga_sabia_v1_6_7a';
+const TG_SECRET_KEY = 'irriga_tg_local_v2';
+
+function lerSegredoTelegram() {
+  try {
+    const raw = localStorage.getItem(TG_SECRET_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return { token: '', chat_id: '' };
+}
+
+function salvarSegredoTelegram(token, chatId) {
+  try {
+    localStorage.setItem(TG_SECRET_KEY, JSON.stringify({
+      token: String(token || '').trim(),
+      chat_id: String(chatId || '').trim(),
+    }));
+  } catch (e) {}
+}
 
 /* ---------------- Estado persistente ---------------- */
 let S = carregar();
@@ -27,14 +45,20 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); defe
 
 function novoEstado() {
   const base = C.estadoPadrao();
-  base.versao = '1.6.7.a';
+  base.versao = '2.0.1';
+  base.schemaVer = 201;
   base.zones[0].crop = null;
   base.zones[1].crop = null;
+  const autoOpenConsole = typeof location !== 'undefined' && (
+    location.search.includes('console=1') ||
+    location.hostname.endsWith('.local') ||
+    /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(location.hostname)
+  );
   return Object.assign(base, {
     historico: [], auditoria: [], pauseLog: [], boostLog: [], chuvaLocal: {}, manual: null,
-    weather: { fetched: null, days: [], erro: null }, filtro: { pct: 96 },
-    ui: { locked: true, dark: false },
-    security: { pin: '1209', enabled: true },
+    weather: { fetched: null, days: [], erro: null }, filtro: { pct: 98 },
+    ui: { locked: true, dark: false, consoleOpen: autoOpenConsole },
+    security: { pinHash: C.DEFAULT_PIN_HASH, enabled: true },
     device: { url: '', online: false, lastSeen: null, status: null, telemetry: null },
     ultimoDiaFechado: C.addDays(hoje(), -1),
   });
@@ -57,22 +81,89 @@ function migrarZona(z, idx) {
   return z;
 }
 
+function migrarHardwareELuzia(st) {
+  const padrao = C.estadoPadrao();
+  st.hardware = Object.assign({}, padrao.hardware, st.hardware || {});
+  st.hardware.buzzer = Object.assign({}, padrao.hardware.buzzer, st.hardware?.buzzer || {});
+  st.hardware.vazao_cal = Object.assign({}, padrao.hardware.vazao_cal, st.hardware?.vazao_cal || {});
+  st.hardware.ultrassonico = Object.assign({}, padrao.hardware.ultrassonico, st.hardware?.ultrassonico || {});
+  st.hardware.rede_local = Object.assign({}, padrao.hardware.rede_local, st.hardware?.rede_local || {});
+  st.hardware.ota = Object.assign({}, padrao.hardware.ota, st.hardware?.ota || {});
+
+  const lzBase = C.estadoPadraoLuzia();
+  if (!st.luzia || !Array.isArray(st.luzia.reles)) {
+    st.luzia = lzBase;
+  } else {
+    st.luzia.reles = lzBase.reles.map((defR) => {
+      const salvo = st.luzia.reles.find((x) => Number(x.rele) === defR.rele) || {};
+      return {
+        rele: defR.rele,
+        bornera: defR.bornera,
+        gpio: defR.gpio,
+        apelido: String(salvo.apelido || ''),
+        icone: salvo.icone || defR.icone,
+        modo: ['auto', 'manual_on', 'manual_off'].includes(salvo.modo) ? salvo.modo : 'auto',
+        rotinas: Array.isArray(salvo.rotinas) ? salvo.rotinas : [],
+      };
+    });
+  }
+}
+
 function carregar() {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const st = Object.assign(novoEstado(), JSON.parse(raw));
-      st.versao = '1.6.7.a';
+      st.versao = '2.0.1';
+      // Migração única v2.0.1: aplica as novas dimensões reais do sítio (Caixa 1.000 L · Reserva Gado 300 L · Cota 2.000 L/dia)
+      if (!st.schemaVer || st.schemaVer < 201) {
+        st.tank = {
+          capacity: 1000,
+          level_L: Math.min(Number(st.tank?.level_L) || 850, 1000),
+          reserve_L: 300,
+          reserve_pct: 30,
+        };
+        st.quota = Object.assign({}, st.quota || {}, { daily_L: 2000 });
+        if (st.hardware?.ultrassonico && st.hardware.ultrassonico.dist_fundo_vazia_cm === 170) {
+          st.hardware.ultrassonico.dist_topo_cheia_cm = 24;
+          st.hardware.ultrassonico.dist_fundo_vazia_cm = 95;
+        }
+        st.schemaVer = 201;
+      }
+      if (!st.tank) st.tank = { capacity: 1000, level_L: 850, reserve_L: 300, reserve_pct: 30 };
+      if (typeof st.tank.reserve_L !== 'number') {
+        st.tank.reserve_L = C.reservaMinimaLitros(st.tank);
+      }
       st.zones = (st.zones || []).map((z, i) => migrarZona(z, i));
       if (!st.windows || !st.windows.dawn_start) {
         st.windows = { dawn_start: '04:00', end_dawn: '05:30', evening: '16:00', evening_hot: '16:30', pulse_max_min: 90, gap_min: 5 };
       }
+      // Migração criptográfica irreversível (remove qualquer PIN em texto claro legado)
       if (!st.security) {
-        st.security = { pin: '1209', enabled: true };
-      } else if (st.security.pin === '1234' || !st.security.pin) {
-        st.security.pin = '1209';
+        st.security = { pinHash: C.DEFAULT_PIN_HASH, enabled: true };
+      } else {
+        if (st.security.pin && (!st.security.pinHash || st.security.pinHash.length !== 64)) {
+          st.security.pinHash = st.security.pin === '1234' ? C.DEFAULT_PIN_HASH : C.hashPin(st.security.pin);
+        }
+        delete st.security.pin;
+        if (!st.security.pinHash || st.security.pinHash.length !== 64) {
+          st.security.pinHash = C.DEFAULT_PIN_HASH;
+        }
       }
-      try { localStorage.setItem('irriga_pin_backup', st.security.pin || '1209'); } catch (e) {}
+      try { localStorage.removeItem('irriga_pin_backup'); } catch (e) {}
+
+      // Migra token secreto do Telegram para cofre local isolado (nunca transmitido em MQTT retido público!)
+      if (st.site && (st.site.telegram_token || st.site.telegram_chat_id)) {
+        const atualTg = lerSegredoTelegram();
+        salvarSegredoTelegram(st.site.telegram_token || atualTg.token, st.site.telegram_chat_id || atualTg.chat_id);
+        delete st.site.telegram_token;
+        delete st.site.telegram_chat_id;
+      }
+
+      migrarHardwareELuzia(st);
+      if (typeof st.ui?.consoleOpen !== 'boolean') st.ui.consoleOpen = false;
+      if (typeof location !== 'undefined' && location.search.includes('console=1')) st.ui.consoleOpen = true;
+
       st.auditoria = (st.auditoria || []).map((a, idx) => ({
         id: a.id || ('ev_' + (a.ts || Date.now()) + '_' + idx),
         ...a,
@@ -81,11 +172,11 @@ function carregar() {
     }
   } catch (e) { /* estado novo */ }
 
-  // Limpa chaves legadas obsoletas para impedir que ressuscitem culturas de demonstração antigas
   try {
     localStorage.removeItem('irriga_argon_v1_5_2');
     localStorage.removeItem('irriga_argon_v1_6');
     localStorage.removeItem('irriga_argon_v1_5');
+    localStorage.removeItem('irriga_pin_backup');
   } catch (e) {}
 
   return novoEstado();
@@ -140,6 +231,7 @@ function salvarConfigCloud() {
     try {
       const cfgPayload = {
         senderId: window.MQTT_CLIENT_ID,
+        schemaVer: 201,
         ts: S.ts,
         zones: S.zones.map((z) => ({
           id: z.id,
@@ -158,10 +250,20 @@ function salvarConfigCloud() {
         })),
         quota: S.quota,
         soil: S.soil,
-        site: S.site,
+        site: {
+          nome: S.site?.nome || 'Sítio — São Vicente do Seridó (PB)',
+          lat: S.site?.lat ?? -6.95325,
+          lon: S.site?.lon ?? -36.36853,
+          tz: S.site?.tz || 'America/Fortaleza',
+          telegram_auto_manha: S.site?.telegram_auto_manha !== false,
+          telegram_auto_tarde: S.site?.telegram_auto_tarde !== false,
+          telegram_auto_emergencias: S.site?.telegram_auto_emergencias !== false,
+          telegram_bot_ativo: !!S.site?.telegram_bot_ativo,
+        },
         tank: S.tank,
+        hardware: S.hardware,
+        luzia: S.luzia,
         security: {
-          pin: S.security?.pin || localStorage.getItem('irriga_pin_backup') || '1209',
           enabled: S.security ? S.security.enabled !== false : true
         },
         manual: S.manual,
@@ -324,19 +426,17 @@ function regandoAgora(ev) {
 }
 
 const manualLitrosHoje = () => {
-  if (!S.manual || S.manual.dia !== hoje()) return 0;
   const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
   const telemetry = S.device?.telemetry;
 
-  // Se o ESP32 está online e medindo pelo sensor Hall SF1, usa o volume real entregue
-  if (espOnline && telemetry && typeof telemetry.tot_deliv_L === 'number') {
-    return telemetry.tot_deliv_L;
+  // No firmware v2.0.0, manual_deliv_L mede exclusivamente os litros de override entregues pelas válvulas do S.A.B.I.Á.
+  if (espOnline && telemetry && typeof telemetry.manual_deliv_L === 'number') {
+    return telemetry.manual_deliv_L;
   }
-  // Se o ESP32 está offline, NÃO computa litros da fila como gastos! A cota diária é protegida contra consumo fantasma.
+  if (!S.manual || S.manual.dia !== hoje()) return 0;
   if (!espOnline) {
-    return (telemetry && typeof telemetry.tot_deliv_L === 'number') ? telemetry.tot_deliv_L : 0;
+    return (telemetry && typeof telemetry.manual_deliv_L === 'number') ? telemetry.manual_deliv_L : 0;
   }
-  // Fallback para simulação pura
   const n = Date.now();
   return (S.manual.eventos || [])
     .filter((e) => e.ts < n)
@@ -460,7 +560,7 @@ function acionarOverrideRega({ zonasIdx = [0, 1], minutosPorZona = null, litrosP
   const descZonas = novosEventos.map((e) => `Zona ${e.zona}: ${fmtMin(e.minutos)} (${fmtL(e.litros)})`).join(' + ');
   const msgAudit = rotulo
     ? `${rotulo}: ${descZonas}`
-    : `💧 Override Regar Agora: ${descZonas}`;
+    : `💧 Regar agora: ${descZonas}`;
 
   audit(origem, msgAudit, 'regar_agora', { litrosTotal: addLitros, minutosTotal: addMin });
   enviarComando({
@@ -664,8 +764,9 @@ let ultimoEnvioTardeHoje = '';
 let ultimoAlertaEmergenciaMs = 0;
 
 async function dispararMensagemTelegram(texto, tipo = 'geral') {
-  const token = S.site?.telegram_token;
-  const chatId = S.site?.telegram_chat_id;
+  const seg = lerSegredoTelegram();
+  const token = seg.token || S.site?.telegram_token;
+  const chatId = seg.chat_id || S.site?.telegram_chat_id;
   if (!token || !chatId) return false;
   try {
     const url = `https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`;
@@ -703,7 +804,8 @@ async function dispararMensagemTelegram(texto, tipo = 'geral') {
 const dispararWebhookWhatsApp = dispararMensagemTelegram;
 
 async function verificarDisparosAutomaticosTelegram() {
-  if (!S.site?.telegram_token || !S.site?.telegram_chat_id || S.site?.telegram_bot_ativo === false) return;
+  const seg = lerSegredoTelegram();
+  if (!seg.token || !seg.chat_id || S.site?.telegram_bot_ativo === false) return;
   const agora = new Date();
   const hora = agora.getHours();
   const min = agora.getMinutes();
@@ -743,7 +845,8 @@ async function verificarDisparosAutomaticosTelegram() {
 const verificarDisparosAutomaticosWhatsApp = verificarDisparosAutomaticosTelegram;
 
 function verificarDisparoAutomaticoEmergencia(data) {
-  if (!S.site?.telegram_token || !S.site?.telegram_chat_id || S.site?.telegram_auto_emergencias === false) return;
+  const seg = lerSegredoTelegram();
+  if (!seg.token || !seg.chat_id || S.site?.telegram_auto_emergencias === false) return;
   const now = Date.now();
   if (now - ultimoAlertaEmergenciaMs < 15 * 60000) return; // Trava contra flood (15 min)
 
@@ -816,6 +919,12 @@ function iniciarMqttNuvem() {
         if (isOnline) {
           if (typeof data.tank_L === 'number') S.tank.level_L = data.tank_L;
           if (typeof data.filter_pct === 'number') S.filtro.pct = data.filter_pct;
+          if (typeof data.sf1_ppl === 'number') S.hardware.vazao_cal.pulsos_por_litro = data.sf1_ppl;
+          if (typeof data.ultra_learn === 'boolean') S.hardware.ultrassonico.modo_aprendizado_fundo = data.ultra_learn;
+          if (typeof data.ultra_top_cm === 'number') S.hardware.ultrassonico.dist_topo_cheia_cm = data.ultra_top_cm;
+          if (typeof data.ultra_bot_cm === 'number') S.hardware.ultrassonico.dist_fundo_vazia_cm = data.ultra_bot_cm;
+          if (typeof data.ultra_cm === 'number' && data.ultra_ok) S.hardware.ultrassonico.ultima_dist_cm = data.ultra_cm;
+          if (typeof data.ultra_lid === 'boolean') S.hardware.ultrassonico.tampa_aberta_detectada = data.ultra_lid;
           verificarDisparoAutomaticoEmergencia(data);
         } else {
           S.device.telemetry = null;
@@ -845,17 +954,30 @@ function iniciarMqttNuvem() {
               if (remoteZ.restricao_modo) S.zones[idx].restricao_modo = remoteZ.restricao_modo;
             }
           });
-          if (data.quota) S.quota = { ...S.quota, ...data.quota };
+          if (data.schemaVer && data.schemaVer >= 201) {
+            if (data.quota) S.quota = { ...S.quota, ...data.quota };
+            if (data.tank) S.tank = { ...S.tank, ...data.tank };
+          }
           if (data.soil) S.soil = data.soil;
-          if (data.site) S.site = { ...S.site, ...data.site };
-          if (data.tank) S.tank = { ...S.tank, ...data.tank };
+          if (data.site) {
+            const safeSite = { ...data.site };
+            delete safeSite.telegram_token;
+            delete safeSite.telegram_chat_id;
+            S.site = { ...S.site, ...safeSite };
+          }
+          if (data.hardware) {
+            S.hardware = Object.assign({}, S.hardware, data.hardware);
+            migrarHardwareELuzia(S);
+          }
+          if (data.luzia) {
+            S.luzia = data.luzia;
+            migrarHardwareELuzia(S);
+          }
           if (data.security) {
-            const pinRecebido = data.security.pin || S.security?.pin || localStorage.getItem('irriga_pin_backup') || '1209';
             S.security = {
-              pin: pinRecebido,
+              pinHash: S.security?.pinHash || C.DEFAULT_PIN_HASH,
               enabled: data.security.enabled !== false
             };
-            try { localStorage.setItem('irriga_pin_backup', pinRecebido); } catch (e) {}
           }
           if (data.hasOwnProperty('manual')) S.manual = data.manual;
           if (data.hasOwnProperty('boost')) S.boost = data.boost || { pct: 0, until: null };
@@ -915,57 +1037,88 @@ function iniciarMqttNuvem() {
 }
 
 async function enviarComando(cmd) {
+  cmd.epoch_s = Math.floor(Date.now() / 1000);
   salvar(); render();
   const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
   if (!espOnline && cmd && (cmd.acao === 'override_regar_agora' || cmd.acao === 'regar_agora')) {
-    toast('📡 Override registrado na fila! O SABIÁ está offline e iniciará a rega ao conectar.');
+    toast('📡 Rega manual registrada na fila! O SABIÁ está offline e iniciará ao conectar.');
   }
-  // 1. Envia via Nuvem MQTT (chega em qualquer lugar do mundo em ~0.1s)
-  if (window.MQTT_CLIENT && window.MQTT_CONNECTED) {
+  // 1. Envia via HTTP local primeiro se disponível (resposta imediata via Tag NFC / Wi-Fi local sem internet)
+  const localBase = obterUrlBaseLocalEsp32();
+  if (localBase) {
     try {
-      const msg = new Paho.MQTT.Message(JSON.stringify(cmd));
-      msg.destinationName = MQTT_TOPIC_CMD;
-      msg.qos = 1;
-      window.MQTT_CLIENT.send(msg);
-      console.log('☁️ [MQTT] Comando enviado para o SABIÁ via nuvem:', cmd);
-    } catch (e) {
-      console.warn('Erro ao despachar comando MQTT:', e);
-    }
-  }
-  // 2. Envia via HTTP local (caso configurado IP manual)
-  if (S.device.url) {
-    try {
-      await fetch(S.device.url.replace(/\/$/, '') + '/api/cmd', {
+      const r = await fetch(localBase + '/api/cmd', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cmd)
       });
-    } catch (e) { /* silencioso offline */ }
+      if (r.ok) {
+        sincronizarEsp32();
+      }
+    } catch (e) { /* fallback nuvem */ }
+  }
+  // 2. Envia via Nuvem MQTT (chega em qualquer lugar do mundo em ~0.1s — sanitizando segredos!)
+  if (window.MQTT_CLIENT && window.MQTT_CONNECTED) {
+    try {
+      const mqttCmd = { ...cmd };
+      const msg = new Paho.MQTT.Message(JSON.stringify(mqttCmd));
+      msg.destinationName = MQTT_TOPIC_CMD;
+      msg.qos = 1;
+      window.MQTT_CLIENT.send(msg);
+      console.log('☁️ [MQTT] Comando enviado para o SABIÁ via nuvem:', mqttCmd.acao);
+    } catch (e) {
+      console.warn('Erro ao despachar comando MQTT:', e);
+    }
   }
 }
 
+function obterUrlBaseLocalEsp32() {
+  if (S.device && S.device.url && S.device.url.trim()) {
+    return S.device.url.trim().replace(/\/$/, '');
+  }
+  if (typeof location !== 'undefined' && location.protocol === 'http:') {
+    const h = location.hostname;
+    if (h.endsWith('.local') || /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+      return location.origin;
+    }
+  }
+  return '';
+}
+
 function compilarPacoteEsp32() {
+  const t = hoje();
   return {
-    v: 3, soil_taw_mm_m: C.SOLOS[S.soil].taw_mm_m, soil_wet_m: C.SOLOS[S.soil].faixa_molhada_m,
-    quota_L: S.quota.daily_L, reserve_pct: S.tank.reserve_pct, tank_L: S.tank.capacity,
+    v: 4,
+    epoch_s: Math.floor(Date.now() / 1000),
+    soil_taw_mm_m: C.SOLOS[S.soil].taw_mm_m, soil_wet_m: C.SOLOS[S.soil].faixa_molhada_m,
+    quota_L: S.quota.daily_L,
+    reserve_L: C.reservaMinimaLitros(S.tank),
+    reserve_pct: S.tank.reserve_pct,
+    tank_L: S.tank.capacity,
+    tank_level_est_L: S.tank.level_L ?? 850,
     dawn_start: S.windows.dawn_start || '04:00', end_dawn: S.windows.end_dawn || '05:30',
     evening: S.windows.evening || '16:00', pulse_max: S.windows.pulse_max_min,
+    hardware: S.hardware,
+    luzia: S.luzia,
     zones: S.zones.map((z) => {
       const c = z.crop && C.CROPS[z.crop.id]; const g = C.geometria(z, S.soil);
+      const dap = (z.crop && z.crop.plantio) ? Math.max(1, C.daysBetween(z.crop.plantio, t) + 1) : 1;
       return {
         id: z.id, on: !!(z.enabled && c), area: z.area_m2,
         tape_m: g.metros, spacing_cm: g.espacamentoCm, emitter_lph: g.vazaoFuroLph,
         flow_lpm: +C.vazaoZona(z, S.soil).toFixed(2),
-        plant: z.crop ? z.crop.plantio : null, days: c ? c.dias : null, kc: c ? c.kc : null,
+        plant: z.crop ? z.crop.plantio : null, dap,
+        days: c ? c.dias : null, kc: c ? c.kc : null,
+        late_days: c?.reta_final?.dias || 0,
+        late_rep: c?.reta_final?.reposicao || 1.0,
         mulch: !!z.mulch, fine: z.fine_pct || 0, restricao_modo: z.restricao_modo || 'auto',
       };
     }),
-    weather: previsao().filter((w) => w.date >= hoje()).slice(0, 7).map((w) => [w.date, +w.et0.toFixed(2), +(w.rain || 0).toFixed(1), w.rain_prob || 0]),
+    weather: previsao().filter((w) => w.date >= t).slice(0, 7).map((w) => [w.date, +w.et0.toFixed(2), +(w.rain || 0).toFixed(1), w.rain_prob || 0, +(w.tmax || 33).toFixed(1)]),
   };
 }
 
 async function sincronizarEsp32() {
-  // Se estiver conectado via MQTT, o status já é atualizado por evento em tempo real
   if (window.MQTT_CLIENT && window.MQTT_CONNECTED) {
     try {
       const planMsg = new Paho.MQTT.Message(JSON.stringify(compilarPacoteEsp32()));
@@ -974,16 +1127,24 @@ async function sincronizarEsp32() {
       window.MQTT_CLIENT.send(planMsg);
     } catch (e) {}
   }
-  if (!S.device.url) return;
-  const base = S.device.url.replace(/\/$/, '');
+  const base = obterUrlBaseLocalEsp32();
+  if (!base) return;
   try {
-    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2500);
+    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2200);
     const st = await (await fetch(base + '/api/status', { signal: ctl.signal })).json();
-    S.device = { ...S.device, online: true, lastSeen: Date.now(), status: st };
+    S.device = { ...S.device, online: true, lastSeen: Date.now(), status: st, telemetry: st, localActive: true };
     if (typeof st.tank_L === 'number') S.tank.level_L = st.tank_L;
     if (typeof st.filter_pct === 'number') S.filtro.pct = st.filter_pct;
+    if (typeof st.sf1_ppl === 'number') S.hardware.vazao_cal.pulsos_por_litro = st.sf1_ppl;
+    if (typeof st.ultra_learn === 'boolean') S.hardware.ultrassonico.modo_aprendizado_fundo = st.ultra_learn;
+    if (typeof st.ultra_top_cm === 'number') S.hardware.ultrassonico.dist_topo_cheia_cm = st.ultra_top_cm;
+    if (typeof st.ultra_bot_cm === 'number') S.hardware.ultrassonico.dist_fundo_vazia_cm = st.ultra_bot_cm;
+    if (typeof st.ultra_cm === 'number' && st.ultra_ok) S.hardware.ultrassonico.ultima_dist_cm = st.ultra_cm;
     await fetch(base + '/api/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(compilarPacoteEsp32()) });
-  } catch (e) { if (!window.MQTT_CONNECTED) S.device.online = false; }
+  } catch (e) {
+    if (S.device) S.device.localActive = false;
+    if (!window.MQTT_CONNECTED && S.device) S.device.online = false;
+  }
   salvarLocal();
 }
 
@@ -1024,10 +1185,27 @@ function gerarLuzesEspia(P) {
     });
   }
 
-  // 3. Limite de cota atingido!! (só acende se o pedido real superou a cota ou override ultrapassou)
+  // 3. Reserva Mínima do Gado (ex: 300 L intocáveis pela automação)
+  const capCaixaEsp = S.tank.capacity || 1000;
+  const resGadoL = C.reservaMinimaLitros(S.tank);
+  const nivelAtualEsp = S.tank.level_L ?? capCaixaEsp;
+  if (nivelAtualEsp <= resGadoL && resGadoL > 0) {
+    espias.push({
+      id: 'reserva_gado',
+      cor: 'amber',
+      ic: '🐄',
+      curto: `Reserva do gado (${fmtL(resGadoL)})`,
+      titulo: `🐄 Reserva de Água do Gado Protegida (${fmtL(resGadoL)})`,
+      resumo: `A caixa de <b>${fmtL(capCaixaEsp)}</b> está com <b>${fmtL(nivelAtualEsp)}</b>, atingindo o piso mínimo de <b>${fmtL(resGadoL)}</b> reservado para os animais.`,
+      detalhe: `A irrigação automática foi segurada para a caixa nunca secar. Assim que a água subir acima da reserva, o SABIÁ retoma sozinho. Se você quiser intervir manualmente, o botão <b>"💧 Regar agora"</b> continua disponível.`,
+      acao: ['Ver ajustes da caixa', 'fecharModal();abrirAjustes();'],
+    });
+  }
+
+  // 4. Limite de cota atingido!!
   const planoRef = P.pHoje;
   const gastoComOverride = planoRef.totalL + manualLitrosHoje();
-  if (planoRef.passandoSede || gastoComOverride > S.quota.daily_L) {
+  if ((planoRef.passandoSede && !planoRef.bloqueadoReservaGado) || gastoComOverride > S.quota.daily_L) {
     const cortes = planoRef.porZona.filter((z) => z.cortePct > 1).map((z) => `Zona ${z.zona} (−${Math.round(z.cortePct)}%)`).join(', ');
     espias.push({
       id: 'cota',
@@ -1037,15 +1215,15 @@ function gerarLuzesEspia(P) {
       titulo: '🚨 Limite de cota diária atingido!!',
       resumo: planoRef.passandoSede
         ? `As plantas pedem <b>${fmtL(planoRef.pedidoRealL)}</b> hoje, mas a cota trava em <b>${fmtL(S.quota.daily_L)}</b> (faltam <b>${fmtL(planoRef.deficitSedeL)}</b>).`
-        : `Com a rega manual (override), o volume de hoje chegou a <b>${fmtL(gastoComOverride)}</b> (cota de ${fmtL(S.quota.daily_L)}).`,
+        : `Com a rega manual extra, o volume de hoje chegou a <b>${fmtL(gastoComOverride)}</b> (cota de ${fmtL(S.quota.daily_L)}).`,
       detalhe: planoRef.passandoSede
         ? `O Guardião da Água priorizou a cultura na fase mais sensível${cortes ? ` (${cortes})` : ''}. Se o poço artesiano permitir, você pode subir a cota diária em Ajustes.`
-        : `O override manual ("Regar Agora") tem permissão para entregar água extra mesmo com a cota cheia.`,
+        : `O botão "Regar agora" tem permissão para entregar água extra mesmo com a cota cheia.`,
       acao: ['Ajustar cota diária', 'fecharModal();abrirAjustes();'],
     });
   }
 
-  // 4. Janela elástica 2 turnos ativada
+  // 5. Janela elástica 2 turnos ativada
   if (planoRef.eventos.length > 0) {
     const evM = planoRef.turnoManha?.eventos || [];
     const evT = planoRef.turnoTarde?.eventos || [];
@@ -1058,7 +1236,7 @@ function gerarLuzesEspia(P) {
       curto: 'Janela elástica ativada',
       titulo: '🌅 Janela Elástica em 2 Turnos (Manhã + Tarde)',
       resumo: `Rega dividida em 2 partes: <b>${[txtM, txtT].filter(Boolean).join(' · ')}</b>.`,
-      detalhe: `Dividir a água entre o começo da manhã (04:00–05:30) e o fim da tarde (16:00–17:30) mantém as plantas frescas o dia inteiro e dá tempo de sobra para o <b>poço artesiano repor a caixa de 5.000 L</b>!`,
+      detalhe: `Dividir a água entre o começo da manhã (04:00–05:30) e o fim da tarde (16:00–17:30) mantém as plantas frescas o dia inteiro e dá tempo de sobra para o <b>poço repor a caixa de ${fmtL(capCaixaEsp)}</b>!`,
     });
   }
 
@@ -1117,10 +1295,10 @@ function renderFilaIrrigacao(agora, ev) {
 
   const itens = [];
   const emPausa = pausado();
-  const nivelCaixa = S.tank.level_L ?? 3750;
-  const capCaixa = S.tank.capacity || 5000;
-  const resPct = S.tank.reserve_pct || 25;
-  const caixaBaixa = nivelCaixa < (capCaixa * (resPct / 100));
+  const capCaixa = S.tank.capacity || 1000;
+  const nivelCaixa = S.tank.level_L ?? Math.round(capCaixa * 0.85);
+  const resLitros = C.reservaMinimaLitros(S.tank);
+  const caixaBaixa = nivelCaixa <= resLitros;
 
   // 1. Zona ativa no momento
   if (activeZoneId > 0) {
@@ -1178,9 +1356,9 @@ function renderFilaIrrigacao(agora, ev) {
       badgeCls = 'amber';
       subTexto = `Aguardando ${nomeZAtiva} concluir (~${fmtMin(minRest)} rest.) · Anti-colisão no filtro 120M · Volume: ${fmtL(f.litros)}`;
     } else if (caixaBaixa) {
-      badgeTexto = '🪣 Caixa Baixa';
+      badgeTexto = '🐄 Reserva Gado';
       badgeCls = 'amber';
-      subTexto = `Caixa d'água (${fmtL(nivelCaixa)}) abaixo da reserva de ${resPct}% (${fmtL(capCaixa * resPct / 100)}) · Aguardando poço`;
+      subTexto = `Caixa (${fmtL(nivelCaixa)}) na reserva mínima do gado (${fmtL(resLitros)}) · Aguardando reposição`;
     } else {
       badgeTexto = '🚀 Despachando';
       badgeCls = 'blue';
@@ -1219,7 +1397,7 @@ function renderFilaIrrigacao(agora, ev) {
       itens.push({
         tipo: 'turno',
         titulo: `🌇 Turno do Fim de Tarde (${S.windows?.evening || '16:00'})`,
-        sub: 'Agendado pelo Piloto Automático · Permite recarga da caixa de 5.000 L pelo poço artesiano',
+        sub: `Agendado pelo Piloto Automático · Permite recarga da caixa de ${fmtL(capCaixa)} pelo poço`,
         badge: 'Agendado',
         badgeClass: 'green',
       });
@@ -1309,21 +1487,24 @@ function render() {
       ${renderSafraERotacao(P)}
       ${renderEventosRegistrados()}
     </section>
+    ${renderSecaoLuzia()}
+    ${renderConsoleInferior(P, agora, usado)}
     <p class="mute t12" style="text-align:center;margin-top:4px">
-      Irriga.ai Pro-Duo · <b>v1.6.7.a (SABIÁ)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
+      Irriga.ai Pro-Duo · <b>v2.0.1 (S.A.B.I.Á. + L.U.Z.I.A.)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
     </p>
   `;
 }
 
 function renderCabecalho() {
   const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const localMode = !!S.device?.localActive;
   return `<header class="top">
     <div class="brand-box">
       <div class="brand-logo">🌱</div>
       <div>
         <div class="brand-title">
           <span>Irriga.ai</span>
-          <span class="pill green" style="font-size:11px;padding:2px 8px">1.6.7.a</span>
+          <span class="pill green" style="font-size:11px;padding:2px 8px">2.0.1</span>
         </div>
         <div class="brand-sub">📍 ${esc(S.site.nome)}</div>
       </div>
@@ -1332,9 +1513,9 @@ function renderCabecalho() {
       <button class="top-btn" onclick="forcarAtualizacaoManual()" title="Sincronizar dados agora">
         <span>🔄</span>
       </button>
-      <span class="pill ${window.MQTT_CONNECTED ? 'green' : 'amber'}" style="font-size:11px;padding:3px 8px;display:inline-flex;align-items:center;gap:4px" title="${window.MQTT_CONNECTED ? 'Nuvem Conectada ao Broker MQTT' : 'Conectando ao Broker MQTT...'}">
+      <span class="pill ${localMode ? 'blue' : (window.MQTT_CONNECTED ? 'green' : 'amber')}" style="font-size:11px;padding:3px 8px;display:inline-flex;align-items:center;gap:4px" title="${localMode ? 'Conectado direto via Rede Local / Tag NFC' : (window.MQTT_CONNECTED ? 'Nuvem Conectada ao Broker MQTT' : 'Conectando ao Broker MQTT...')}">
         <span class="live" style="width:6px;height:6px;background:currentColor"></span>
-        <span>${window.MQTT_CONNECTED ? 'Nuvem' : 'Conectando'}</span>
+        <span>${localMode ? 'Local / NFC' : (window.MQTT_CONNECTED ? 'Nuvem' : 'Offline')}</span>
       </span>
       <button class="pill ${espOnline ? 'green' : 'amber'}" onclick="abrirModalSabia()" style="font-size:11px;padding:3px 9px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;border:1px solid currentColor" title="Toque para entender o que é o SABIÁ e ver a telemetria completa">
         <span class="${espOnline ? 'live' : ''}" style="width:6px;height:6px;border-radius:50%;background:currentColor"></span>
@@ -1343,13 +1524,16 @@ function renderCabecalho() {
       <button class="top-btn ${S.ui.locked ? 'locked' : 'unlocked'}" onclick="alternarCadeado()" title="${S.ui.locked ? 'Toque para destravar com o PIN' : 'Toque para travar'}">
         <span>${S.ui.locked ? '🔒 Travado' : '🔓 Destravado'}</span>
       </button>
+      <button class="top-btn" onclick="abrirModalCalibracao('vazao')" title="Assistentes de Calibração (Vazão e Caixa Ultrassônica)">
+        <span>🎯 Calibrar</span>
+      </button>
       <button class="top-btn" onclick="abrirModalTelegram()" title="Boletim e Alertas para o Telegram da Família">
         <span>✈️ Telegram</span>
       </button>
       <button class="top-btn" onclick="abrirClaude()" title="Consultar ou enviar arquivo para o Claude">
         <span>🤖 Claude</span>
       </button>
-      <button class="top-btn" onclick="abrirAjustes()" title="Ajustes gerais do sistema">
+      <button class="top-btn" onclick="abrirAjustes()" title="Ajustes gerais, Sons, NFC e OTA">
         <span>⚙️ Ajustes</span>
       </button>
     </div>
@@ -1386,7 +1570,7 @@ function renderHero(P, agora, proxima, semana, usado, espias) {
       minRest = Math.max(1, Math.round((agora.te - Date.now()) / 60000));
     }
 
-    titulo = `💧 Regando ${esc(z.nome.split('—')[0].trim())} agora ${agora.manual ? '(Override Manual)' : ''}`;
+    titulo = `💧 Regando ${esc(z.nome.split('—')[0].trim())} agora ${agora.manual ? '(Rega Manual)' : ''}`;
     if (fluxoInterrompido) {
       dotCor = 'var(--amber)';
       subtitulo = `⚠️ Fluxo Interrompido / Tubulação Seca (0 L/min) · Restam ~${fmtL(telemetry.active_rem_L)}`;
@@ -1496,7 +1680,7 @@ function renderHero(P, agora, proxima, semana, usado, espias) {
 
           <div style="margin-top:8px">
             <div class="row between t12">
-              <span class="mute b">🪣 Caixa 5.000 L (~${aut}d)</span>
+              <span class="mute b">🪣 Caixa ${fmtL(S.tank.capacity || 1000)} (Res. ${fmtL(C.reservaMinimaLitros(S.tank))})</span>
               <span class="b">${pctCaixa}% (${fmtL(S.tank.level_L)})</span>
             </div>
             <div class="bar-track"><div class="bar-fill" style="width:${pctCaixa}%"></div></div>
@@ -1536,7 +1720,7 @@ function renderQuatroBotoes(agora) {
           : `<button class="pill blue" style="padding:2px 8px;font-size:11px" onclick="event.stopPropagation();botaoFisicoFlex1Hora('app')" title="Adiciona +1 hora (30 min em cada zona) agora">+1h Flex</button>`}
       </div>
       <div>
-        <div class="tile-title">${manualAtivo ? 'Override Ativo' : 'Regar Agora'}</div>
+        <div class="tile-title">${manualAtivo ? 'Regando Agora' : 'Regar Agora'}</div>
         <div class="tile-sub">${manualAtivo ? `${fmtL(S.manual?.litrosTotal || agora?.litros || 0)} liberados` : 'Por Horas ⇄ Litros ou +1h'}</div>
       </div>
     </div>
@@ -1580,7 +1764,7 @@ function renderCardZona(z, i, P, ev, agora) {
       </div>
       <div class="row" style="margin-top:14px;gap:8px">
         <button class="btn sm" style="flex:1" onclick="abrirZona(${i})">⚙️ Fita e Ajustes</button>
-        <button class="btn sm" style="flex:1" onclick="abrirRegarAgora([${i}])">💧 Override nesta zona</button>
+        <button class="btn sm" style="flex:1" onclick="abrirRegarAgora([${i}])">💧 Regar agora</button>
       </div>
       <div class="row" style="margin-top:8px;gap:8px">
         <button class="btn sm" style="flex:1" onclick="abrirGuiaCulturas(${i})">📖 Ver Culturas & Espaçamentos</button>
@@ -1683,7 +1867,7 @@ function renderCardZona(z, i, P, ev, agora) {
 
     <div class="row" style="margin-top:14px;gap:8px">
       <button class="btn sm" style="flex:1" onclick="abrirZona(${i})">⚙️ Fita e Ajustes</button>
-      <button class="btn sm" style="flex:1" onclick="abrirRegarAgora([${i}])">💧 Override nesta zona</button>
+      <button class="btn sm" style="flex:1" onclick="abrirRegarAgora([${i}])">💧 Regar agora</button>
     </div>
   </section>`;
 }
@@ -1798,6 +1982,190 @@ function renderEventosRegistrados() {
   </section>`;
 }
 
+function definirModoReleLuzia(releNum, novoModo) {
+  if (S.ui.locked) {
+    solicitarDestravamentoComPin(() => definirModoReleLuzia(releNum, novoModo));
+    return;
+  }
+  migrarHardwareELuzia(S);
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  ch.modo = novoModo;
+  const rotulos = { auto: 'Automático (pelas agendas)', manual_on: 'Ligado manualmente', manual_off: 'Trancado desligado' };
+  const apelidoTxt = ch.apelido ? ` (${ch.apelido})` : '';
+  audit('app', `✨ L.U.Z.I.A. · Relé ${releNum}${apelidoTxt}: ${rotulos[novoModo] || novoModo}`, 'luzia');
+  enviarComando({ acao: 'luzia_modo', rele: Number(releNum), modo: novoModo });
+  salvarConfigCloud();
+  sincronizarEsp32();
+  salvarLocal();
+  render();
+  toast(`✨ Relé ${releNum}${apelidoTxt}: ${rotulos[novoModo]}`);
+}
+
+function alternarConsoleInferior() {
+  S.ui.consoleOpen = !S.ui.consoleOpen;
+  salvarLocal();
+  render();
+}
+
+/* ============================================================================
+ * L.U.Z.I.A. — LÓGICA UNIFICADA DE ZELO, INTERAÇÃO E AUTOMAÇÃO (RELÉS 5 A 8)
+ * ========================================================================== */
+function renderSecaoLuzia() {
+  migrarHardwareELuzia(S);
+  const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const tel = S.device?.telemetry;
+  const avaliados = C.avaliarRelesLuzia(S.luzia, new Date());
+
+  const cardsReles = avaliados.map((r) => {
+    const telLz = (espOnline && tel && Array.isArray(tel.luzia_reles))
+      ? tel.luzia_reles.find((x) => Number(x.rele) === Number(r.rele))
+      : null;
+    const ligadoReal = telLz ? !!telLz.on : r.ligado;
+    const qtdAgendas = (r.rotinas || []).filter((x) => x.ativa !== false).length;
+    const apelidoLimpo = r.apelido && r.apelido.trim() ? r.apelido.trim() : '';
+
+    return `<div class="luzia-relay ${ligadoReal ? 'on' : ''}">
+      <div class="row between" style="align-items:flex-start">
+        <div style="min-width:0;flex:1">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="relay-num-badge">Relé ${r.rele} · ${r.bornera} (GPIO ${r.gpio})</span>
+            <span class="pill ${ligadoReal ? 'green' : ''}" style="font-size:11px;padding:2px 8px">
+              ${ligadoReal ? '🟢 Ligado' : '⚪ Desligado'}
+            </span>
+          </div>
+          <div class="t14 b" style="margin-top:6px">
+            ${r.icone || '💡'} ${apelidoLimpo ? esc(apelidoLimpo) : `<span class="mute" style="font-weight:600">Sem apelido (toque em Agendas p/ nomear)</span>`}
+          </div>
+          <div class="t12 mute" style="margin-top:2px">${esc(r.motivo)} · <b>${qtdAgendas}</b> agenda(s) ativa(s)</div>
+        </div>
+      </div>
+
+      <div class="row between" style="gap:6px;flex-wrap:wrap;margin-top:2px">
+        <div class="seg" style="flex:1;min-width:190px;padding:2px">
+          <button style="padding:6px 4px;font-size:12px" class="${r.modo === 'auto' ? 'sel' : ''}" onclick="definirModoReleLuzia(${r.rele},'auto')">🤖 Auto</button>
+          <button style="padding:6px 4px;font-size:12px" class="${r.modo === 'manual_on' ? 'sel' : ''}" onclick="definirModoReleLuzia(${r.rele},'manual_on')">🟢 Ligar</button>
+          <button style="padding:6px 4px;font-size:12px" class="${r.modo === 'manual_off' ? 'sel' : ''}" onclick="definirModoReleLuzia(${r.rele},'manual_off')">⚪ Desl.</button>
+        </div>
+        <button class="btn sm" onclick="abrirModalReleLuzia(${r.rele})">
+          🗓️ Agendas & Apelido
+        </button>
+      </div>
+    </div>`;
+  }).join('');
+
+  return `<section class="card luzia-card">
+    <div class="row between" style="align-items:flex-start;flex-wrap:wrap;gap:10px">
+      <div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <span class="pill violet">✨ L.U.Z.I.A. · Add-on de Fazenda</span>
+          <span class="t12 mute">Relés 5 a 8 livres · Relés 1 a 4 reservados ao S.A.B.I.Á.</span>
+        </div>
+        <h2 style="font-size:17px;font-weight:850;margin-top:6px">L.U.Z.I.A. — Lógica Unificada de Zelo, Interação e Automação</h2>
+        <p class="t13 mute" style="margin-top:2px">
+          Rotinas por data e horário para iluminação externa, cocho do gado e válvulas auxiliares (sem depender de clima e sem descontar da cota de irrigação).
+        </p>
+      </div>
+      <button class="btn sm" onclick="abrirModalMapaReles()">🔌 Mapa Físico Relés 1–8</button>
+    </div>
+
+    <div class="luzia-grid">
+      ${cardsReles}
+    </div>
+  </section>`;
+}
+
+/* ============================================================================
+ * CONSOLE PRESENCIAL INFERIOR (SUBSTITUTO DO VISOR OLED + SUPORTE TAG NFC)
+ * ========================================================================== */
+function renderConsoleInferior(P, agora, usado) {
+  const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const tel = S.device?.telemetry || {};
+  const localMode = !!S.device?.localActive;
+  const ultraCfg = S.hardware?.ultrassonico || {};
+  const ultraDistStr = (espOnline && tel.ultra_ok && typeof tel.ultra_cm === 'number')
+    ? `${tel.ultra_cm.toFixed(1)} cm`
+    : (ultraCfg.ultima_dist_cm ? `~${Number(ultraCfg.ultima_dist_cm).toFixed(1)} cm` : 'Aguardando sensor');
+  const flowLpm = (espOnline && typeof tel.flow_lpm === 'number') ? tel.flow_lpm : 0;
+  const nivelL = Math.round(S.tank.level_L ?? 3750);
+  const pctCaixa = Math.round((100 * nivelL) / (S.tank.capacity || 5000));
+  const ipStr = tel.ip && tel.ip !== '0.0.0.0' ? tel.ip : (S.hardware?.rede_local?.ip_estatico || 'irriga.local');
+
+  let statusOled = 'PILOTO AUTOMATICO (04h / 16h)';
+  if (tel.cal_flow_active) statusOled = 'CALIBRANDO VAZAO SF1...';
+  else if (tel.alert && tel.alert !== 'OK') statusOled = String(tel.alert);
+  else if (pausado()) statusOled = S.pause.indefinite ? 'PAUSADO [SEM PRAZO]' : 'PAUSADO [VOLTA AUTO]';
+  else if (agora) statusOled = `REGANDO ZONA ${agora.zona} (~${Math.round(agora.litrosRestantes || agora.litros || 0)}L)`;
+
+  const relArr = Array.isArray(tel.relays) ? tel.relays : [false, false, false, false, false, false, false, false];
+  const relStrSabia = [1, 2, 3, 4].map((n, k) => `R${n}:${relArr[k] ? 'ON' : '--'}`).join(' ');
+  const relStrLuzia = [5, 6, 7, 8].map((n, k) => `R${n}:${relArr[k + 4] ? 'ON' : '--'}`).join(' ');
+
+  const logsHw = (Array.isArray(tel.logs) && tel.logs.length)
+    ? tel.logs
+    : (S.auditoria || []).slice(0, 6).map((a) => `[${quando(a.ts)}] [APP] ${a.texto}`);
+
+  return `<section class="console-dock">
+    <div class="console-bar" onclick="alternarConsoleInferior()" role="button" tabindex="0">
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <span class="pill ${espOnline ? 'green' : 'amber'}" style="background:${espOnline ? '#0F3824' : '#3B2A0C'};color:${espOnline ? '#6EE7B7' : '#FCD34D'};border-color:transparent">
+          🖥️ Console S.A.B.I.Á. ${espOnline ? (localMode ? '· Local/NFC' : '· Online') : '· Standby'}
+        </span>
+        <span class="console-mono t12" style="color:#A7F3D0">
+          🪣 ${nivelL}L (${pctCaixa}% · ${ultraDistStr}) · 💧 ${flowLpm.toFixed(1)} L/m${tel.ext_flow ? ' [MANUAL/EXT]' : ''}
+        </span>
+      </div>
+      <div class="console-mono t12" style="color:#FDE047;font-weight:700">
+        ${S.ui.consoleOpen ? '▾ Recolher Visor' : '▴ Abrir Visor do Quadro'}
+      </div>
+    </div>
+
+    ${S.ui.consoleOpen ? `
+      <div class="console-body">
+        <div class="console-screens">
+          <!-- Tela Virtual 1 (Equivalente evoluído do antigo OLED Pág. 1) -->
+          <div class="oled-screen">
+            <div class="oled-head">
+              <span>IRRIGA.AI v2.0.0 · S.A.B.I.Á.</span>
+              <span>${esc(tel.clock || 'RTC AUTO')}</span>
+            </div>
+            <div style="color:#FFF;font-weight:800;margin-bottom:4px">&gt; ${esc(statusOled)}</div>
+            <div>Caixa: ${nivelL} L (${pctCaixa}%) | Ultra: ${esc(ultraDistStr)}${tel.ultra_lid ? ' [TAMPA!]' : ''}</div>
+            <div>Cal.Fundo: ${ultraCfg.modo_aprendizado_fundo ? 'LIGADO (Aferindo)' : 'TRAVADO (Seguro)'} (${Math.round(ultraCfg.dist_topo_cheia_cm || 25)}..${Math.round(ultraCfg.dist_fundo_vazia_cm || 170)}cm)</div>
+            <div>Vazao SF1: ${flowLpm.toFixed(2)} L/min (${(S.hardware?.vazao_cal?.pulsos_por_litro || 450).toFixed(1)} pulsos/L)</div>
+            <div>Cota Hoje: ${Math.round(usado)} / ${S.quota.daily_L} L (Pedido: ${Math.round(P.pHoje.pedidoRealL)} L)</div>
+          </div>
+
+          <!-- Tela Virtual 2 (Relés 1-8, Rede Local NFC e Zonas) -->
+          <div class="oled-screen">
+            <div class="oled-head">
+              <span>QUADRO ELÉTRICO · RELÉS &amp; NFC</span>
+              <span>${espOnline ? esc(ipStr) : 'SEM LINK'}</span>
+            </div>
+            <div>SABIA [1-4]: ${esc(relStrSabia)} ${S.hardware?.bomba_pressao_12v_ativa ? '(Bomba ON)' : '(Bomba Res.)'}</div>
+            <div>LUZIA [5-8]: ${esc(relStrLuzia)}</div>
+            <div>Botoes Quadro: ${S.hardware?.botoes_fisicos_ativos ? 'ATIVOS (80ms anti-EMI)' : 'DESATIVADOS (Pinos Seguros)'}</div>
+            <div>Buzzer GPIO2: ${S.hardware?.buzzer?.modo === 'mudo' ? 'MUDO' : (S.hardware?.buzzer?.modo === 'passivo_melodico' ? 'PASSIVO MELODICO' : 'ATIVO SUAVE PWM 24kHz')}</div>
+            <div>NFC Local: http://${esc(ipStr)} | http://${esc(S.hardware?.rede_local?.mdns_host || 'irriga')}.local</div>
+          </div>
+        </div>
+
+        <div class="console-log-box">
+          ${logsHw.map((l) => `<div>${esc(l)}</div>`).join('')}
+        </div>
+
+        <div class="console-actions">
+          <button class="console-btn" onclick="abrirModalCalibracao('vazao')">🚰 Calibrar Vazão (Balde/Tê)</button>
+          <button class="console-btn" onclick="abrirModalCalibracao('ultrassonico')">🪣 Calibrar Caixa (Ultrassom)</button>
+          <button class="console-btn" onclick="abrirModalNfcRede()">📲 Configurar Tag NFC &amp; IP Local</button>
+          <button class="console-btn" onclick="abrirModalOta()">🚀 Atualização OTA (Remota/Local)</button>
+          <button class="console-btn" onclick="enviarComando({acao:'testar_som',evento:'sabia'});toast('🔊 Testando Canto do Sabiá no quadro!')">🔊 Testar Som Suave</button>
+        </div>
+      </div>
+    ` : ''}
+  </section>`;
+}
+
 function iconeClima(w) { return (w.rain || 0) >= 5 && (w.rain_prob ?? 100) >= 60 ? '🌧️' : ((w.rain || 0) >= 1 || (w.rain_prob || 0) >= 40) ? '🌦️' : (w.tmax || 0) >= 34 ? '☀️' : '⛅'; }
 
 let timerRelock = null;
@@ -1900,16 +2268,12 @@ window.addEventListener('pageshow', acordarApp);
 window.addEventListener('focus', acordarApp);
 
 async function iniciar() {
-  try {
-    localStorage.removeItem('irriga_pin_lockout_ts');
-    localStorage.removeItem('irriga_pin_attempts_cnt');
-  } catch (e) {}
-  if (!S.security || S.security.pin === '1234' || !S.security.pin) {
-    if (!S.security) S.security = { enabled: true };
-    S.security.pin = '1209';
+  // Segurança v2.0.0: Mantém bloqueios anti-brute-force persistidos mesmo após F5 e remove backups em texto puro!
+  try { localStorage.removeItem('irriga_pin_backup'); } catch (e) {}
+  if (!S.security || !S.security.pinHash || S.security.pinHash.length !== 64) {
+    S.security = { pinHash: C.DEFAULT_PIN_HASH, enabled: S.security ? S.security.enabled !== false : true };
     salvarLocal();
   }
-  try { localStorage.setItem('irriga_pin_backup', S.security.pin || '1209'); } catch (e) {}
 
   fecharDiasPendentes(); render();
   iniciarMqttNuvem(); // Inicia a conexão MQTT em tempo real via nuvem HiveMQ
@@ -1927,12 +2291,27 @@ async function iniciar() {
   }
   if (!S.weather.fetched || Date.now() - S.weather.fetched > 3 * 3600e3) { await buscarClima(); fecharDiasPendentes(); render(); }
   await sincronizarEsp32(); render();
-  setInterval(() => { fecharDiasPendentes(); render(); }, 30000);
-  setInterval(sincronizarEsp32, 15000);
+  setInterval(() => {
+    fecharDiasPendentes();
+    if (!window._modalTouchAtivo || Date.now() - window._modalTouchAtivo > 2500) render();
+  }, 30000);
+  // Em rede local / Tag NFC ou durante calibração, atualiza telemetria a cada 2,5s; remotamente a cada 12s
+  setInterval(() => {
+    const calAtiva = !!(S.device?.telemetry?.cal_flow_active || S.device?.telemetry?.test_flow_active);
+    if (obterUrlBaseLocalEsp32() || calAtiva || S.ui?.consoleOpen) {
+      sincronizarEsp32().then(() => {
+        if ((calAtiva || S.ui?.consoleOpen) && (!window._modalTouchAtivo || Date.now() - window._modalTouchAtivo > 2000)) {
+          render();
+        }
+      });
+    }
+  }, 2500);
+  setInterval(sincronizarEsp32, 12000);
   setInterval(verificarDisparosAutomaticosWhatsApp, 30000);
 
   // Atualização frequente (1s) para contadores de rega ativa e relógio do painel
   setInterval(() => {
+    if (window._modalTouchAtivo && Date.now() - window._modalTouchAtivo < 2500) return;
     const P = planos();
     const ev = linhaDoTempo(P);
     const agora = regandoAgora(ev);

@@ -6,18 +6,79 @@ const Y = window.IrrigaYaml;
 let sintomasSelecionados = [];
 let relatoClaudeTexto = '';
 
+function vincularScrollSeguroIos(scrim, sheet) {
+  if (!scrim || !sheet || sheet._iosScrollBound) return;
+  sheet._iosScrollBound = true;
+
+  // Remove a camada de transform após a animação inicial para o WebKit do iOS não travar o hit-test de scroll
+  sheet.addEventListener('animationend', () => {
+    sheet.classList.add('no-anim');
+  }, { once: true });
+
+  // Truque 1px do iOS Safari: evita que o rubber-band no topo (0) ou fundo máximo transfira o gesto para a janela de trás
+  sheet.addEventListener('touchstart', () => {
+    window._modalTouchAtivo = Date.now();
+    const maxScroll = sheet.scrollHeight - sheet.clientHeight;
+    if (maxScroll > 2) {
+      if (sheet.scrollTop <= 0) sheet.scrollTop = 1;
+      else if (sheet.scrollTop >= maxScroll) sheet.scrollTop = maxScroll - 1;
+    }
+  }, { passive: true });
+
+  sheet.addEventListener('touchmove', () => {
+    window._modalTouchAtivo = Date.now();
+  }, { passive: true });
+
+  // Bloqueia scroll na cortina escura (.scrim) ou quando o conteúdo do modal não tem barra de rolagem
+  scrim.addEventListener('touchmove', (ev) => {
+    if (!sheet.contains(ev.target)) {
+      ev.preventDefault();
+      return;
+    }
+    if (sheet.scrollHeight <= sheet.clientHeight + 1) {
+      ev.preventDefault();
+    }
+  }, { passive: false });
+}
+
 function abrirModal(html) {
   const m = document.getElementById('modal');
+  if (!m) return;
+  window._modalAberto = true;
+  document.documentElement.classList.add('modal-open');
+  document.body.classList.add('modal-open');
+
+  // Se o modal já está aberto (ex: trocando chip no Guia de Culturas), atualiza in-place sem recriar a camada de toque do iOS!
+  const sheetExistente = m.querySelector('.sheet');
+  const scrimExistente = m.querySelector('.scrim');
+  if (sheetExistente && scrimExistente) {
+    const prevScroll = sheetExistente.scrollTop;
+    sheetExistente.classList.add('no-anim');
+    sheetExistente.innerHTML = `<div class="grab"></div>${html}`;
+    sheetExistente.scrollTop = prevScroll;
+    vincularScrollSeguroIos(scrimExistente, sheetExistente);
+    return;
+  }
+
   m.innerHTML = `<div class="scrim" onclick="if(event.target===this)fecharModal()">
     <div class="sheet" role="dialog" aria-modal="true">
       <div class="grab"></div>
       ${html}
     </div>
   </div>`;
+
+  const novoScrim = m.querySelector('.scrim');
+  const novoSheet = m.querySelector('.sheet');
+  vincularScrollSeguroIos(novoScrim, novoSheet);
 }
+
 function fecharModal() {
   const m = document.getElementById('modal');
   if (m) m.innerHTML = '';
+  window._modalAberto = false;
+  window._modalTouchAtivo = 0;
+  document.documentElement.classList.remove('modal-open');
+  document.body.classList.remove('modal-open');
 }
 window.addEventListener('keydown', (e) => { if (e.key === 'Escape') fecharModal(); });
 
@@ -94,16 +155,13 @@ function abrirModalPin(onSuccess) {
     abrirModal(`
       <div style="text-align:center;padding:16px 0">
         <div style="font-size:36px">🛑</div>
-        <h3 style="margin-top:6px;color:var(--red)">Painel Bloqueado</h3>
+        <h3 style="margin-top:6px;color:var(--red)">Painel Temporariamente Bloqueado</h3>
         <p class="t13 mute" style="margin-top:4px">Excesso de tentativas incorretas de PIN.</p>
         <div class="card" style="margin:16px 0;background:var(--red-bg);border:1px solid var(--red-bd);padding:12px">
           <div class="t14 b" style="color:var(--red)">Proteção Anti-Brute-Force Ativa</div>
-          <div class="t13" style="margin-top:4px">Aguarde <b>${segRest} segundos</b> para tentar novamente.</div>
+          <div class="t13" style="margin-top:4px">Aguarde <b>${segRest} segundos</b> para digitar o PIN novamente.</div>
         </div>
-        <div style="display:grid;gap:8px">
-          <button class="btn outline full" onclick="limparErrosPin();abrirModalPin(window._pinSuccessCallback)">Usar PIN Mestre (1209)</button>
-          <button class="btn full" onclick="fecharModal()">Fechar</button>
-        </div>
+        <button class="btn full" onclick="fecharModal()">Fechar</button>
       </div>
     `);
     return;
@@ -121,7 +179,7 @@ function abrirModalPin(onSuccess) {
 
   window._digitarPin = function(digito) {
     if (verificarLockoutPin() > 0) {
-      abrirModalPin(onSuccess || window._pinSuccessCallback);
+      abrirModalPin(onSuccess || _pinSuccessCallback);
       return;
     }
     if (pinDigitado.length < 4) {
@@ -141,29 +199,30 @@ function abrirModalPin(onSuccess) {
   };
 
   window._confirmarPin = function() {
-    const pinCorreto = S.security?.pin || localStorage.getItem('irriga_pin_backup') || '1209';
-    // Master Recovery Rule: '1209' ou o PIN configurado sempre destravam e restauram consistência imediata
-    if (pinDigitado === pinCorreto || pinDigitado === '1209') {
+    const segRestNow = verificarLockoutPin();
+    if (segRestNow > 0) {
+      toast(`🔒 Painel bloqueado (${segRestNow}s restantes).`);
+      abrirModalPin(onSuccess || _pinSuccessCallback);
+      return;
+    }
+
+    const hashSalvo = S.security?.pinHash || C.DEFAULT_PIN_HASH;
+    if (C.verificarPin(pinDigitado, hashSalvo)) {
       limparErrosPin();
-      if (!S.security) S.security = { enabled: true };
-      S.security.pin = '1209';
-      try { localStorage.setItem('irriga_pin_backup', '1209'); } catch (e) {}
+      if (!S.security) S.security = { pinHash: hashSalvo, enabled: true };
+      if (!S.security.pinHash || S.security.pinHash.length !== 64) {
+        S.security.pinHash = C.DEFAULT_PIN_HASH;
+      }
+      delete S.security.pin;
       S.ui.locked = false;
       if (typeof iniciarTimerRelock === 'function') iniciarTimerRelock();
-      salvarConfigCloud();
       salvarLocal();
       render();
       fecharModal();
       toast('🔓 Painel destravado com sucesso!');
-      const cb = onSuccess || window._pinSuccessCallback;
+      const cb = onSuccess || _pinSuccessCallback;
+      _pinSuccessCallback = null;
       if (typeof cb === 'function') cb();
-      return;
-    }
-
-    const segRest = verificarLockoutPin();
-    if (segRest > 0) {
-      toast(`🔒 Painel temporariamente bloqueado (${segRest}s restantes).`);
-      abrirModalPin(onSuccess || window._pinSuccessCallback);
       return;
     }
 
@@ -176,10 +235,10 @@ function abrirModalPin(onSuccess) {
     const res = registrarErroPin();
     if (res.bloqueado) {
       toast(`🚨 Bloqueio de segurança: aguarde ${res.segundos}s para novas tentativas.`);
-      abrirModalPin(onSuccess || window._pinSuccessCallback);
+      abrirModalPin(onSuccess || _pinSuccessCallback);
       return;
     }
-    toast(`❌ Senha incorreta! Restam ${res.restantes} tentativa(s) antes do bloqueio.`);
+    toast(`❌ PIN incorreto! Restam ${res.restantes} tentativa(s) antes do bloqueio.`);
     pinDigitado = '';
     atualizarVisorPin();
   };
@@ -188,7 +247,7 @@ function abrirModalPin(onSuccess) {
     <div style="text-align:center;padding:10px 0">
       <div style="font-size:36px">🔒</div>
       <h3 style="margin-top:6px">Destravar Painel</h3>
-      <p class="t13 mute" style="margin-top:2px">Digite o PIN de 4 dígitos para liberar alterações.</p>
+      <p class="t13 mute" style="margin-top:2px">Digite o PIN de 4 dígitos (protegido por SHA-256).</p>
       
       <div id="pin-visor-dots" style="display:flex;justify-content:center;gap:12px;margin:20px 0;transition:transform .15s ease">
         <span style="width:14px;height:14px;border-radius:50%;background:var(--line);border:2px solid var(--mute);display:inline-block"></span>
@@ -219,48 +278,50 @@ function trocarPinModal() {
     return;
   }
   abrirModal(`
-    <h3>🔑 Alterar PIN de Segurança</h3>
-    <p class="t13 mute">Defina um novo PIN de 4 dígitos para proteger o painel contra alterações indevidas.</p>
+    <h3>🔑 Redefinir PIN Criptografado</h3>
+    <p class="t13 mute">Por segurança de conhecimento zero (SHA-256), o PIN nunca é salvo em texto puro. Informe o PIN atual e o novo PIN de 4 dígitos.</p>
     <div class="field" style="margin-top:14px">
+      <label>PIN Atual (4 dígitos)</label>
+      <input id="input-atual-pin" type="password" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="••••" style="font-size:20px;letter-spacing:8px;text-align:center" />
+    </div>
+    <div class="field">
       <label>Novo PIN (4 dígitos numéricos)</label>
       <div style="display:flex;gap:8px;align-items:center">
-        <input id="input-novo-pin" type="password" maxlength="4" pattern="[0-9]*" placeholder="••••" style="font-size:22px;letter-spacing:8px;text-align:center" />
+        <input id="input-novo-pin" type="password" maxlength="4" inputmode="numeric" pattern="[0-9]*" placeholder="••••" style="font-size:20px;letter-spacing:8px;text-align:center" />
         <button class="btn" type="button" style="height:46px;padding:0 12px" onclick="const inp=document.getElementById('input-novo-pin');if(inp){inp.type=inp.type==='password'?'text':'password';this.innerText=inp.type==='password'?'👁️':'🔒';}">👁️</button>
       </div>
     </div>
     <div style="display:grid;gap:8px;margin-top:14px">
-      <button class="btn primary full" onclick="salvarNovoPin()">Salvar Novo PIN</button>
+      <button class="btn primary full" onclick="salvarNovoPin()">💾 Salvar Novo Hash do PIN</button>
       <button class="btn full" onclick="abrirAjustes()">Voltar</button>
     </div>
   `);
 }
 
 function salvarNovoPin() {
-  const inp = document.getElementById('input-novo-pin');
-  const val = inp ? inp.value.trim() : '';
-  if (!val || val.length !== 4 || isNaN(val)) {
-    toast('❌ Digite exatamente 4 dígitos numéricos!');
+  const inpAtual = document.getElementById('input-atual-pin');
+  const inpNovo = document.getElementById('input-novo-pin');
+  const pinAtual = inpAtual ? inpAtual.value.trim() : '';
+  const val = inpNovo ? inpNovo.value.trim() : '';
+  const oldHash = S.security?.pinHash || C.DEFAULT_PIN_HASH;
+
+  if (!C.verificarPin(pinAtual, oldHash)) {
+    toast('❌ O PIN atual informado não confere!');
     return;
   }
-  if (!S.security) S.security = { pin: '1209', enabled: true };
-  S.security.pin = val;
-  try { localStorage.setItem('irriga_pin_backup', val); } catch (e) {}
+  if (!val || val.length !== 4 || !/^\d{4}$/.test(val)) {
+    toast('❌ Digite exatamente 4 dígitos numéricos para o novo PIN!');
+    return;
+  }
+  const newHash = C.hashPin(val);
+  S.security = { pinHash: newHash, enabled: S.security?.enabled !== false };
+  try { localStorage.removeItem('irriga_pin_backup'); } catch (e) {}
+  enviarComando({ acao: 'ping', auth_hash: C.hashPin(pinAtual), set_pin_hash: newHash });
   salvarConfigCloud();
   salvarLocal();
-  toast('✅ PIN alterado com sucesso!');
+  toast('✅ PIN criptografado atualizado com sucesso!');
   abrirAjustes();
 }
-
-window._toggleVerPin = function() {
-  const el = document.getElementById('pin-display-masked');
-  if (el) {
-    if (el.innerText === '••••') {
-      el.innerText = S.security?.pin || localStorage.getItem('irriga_pin_backup') || '1209';
-    } else {
-      el.innerText = '••••';
-    }
-  }
-};
 
 /* ============================================================================
  * 1. MODAL DAS LUZES DE ESPIA (CLICÁVEL MESMO COM CADEADO 🔒 TRANCADO)
@@ -303,19 +364,21 @@ function abrirModalCota() {
   const cotaL = S.quota.daily_L;
   const saldoCotaL = Math.max(0, cotaL - gastoTotalDiaL);
   const pctCota = Math.round((100 * gastoTotalDiaL) / Math.max(1, cotaL));
-  const nivelCaixa = S.tank.level_L ?? 5000;
-  const pctCaixa = Math.round((100 * nivelCaixa) / S.tank.capacity);
+  const capCaixa = S.tank.capacity || 1000;
+  const nivelCaixa = S.tank.level_L ?? capCaixa;
+  const reservaGadoL = C.reservaMinimaLitros(S.tank);
+  const pctCaixa = Math.round((100 * nivelCaixa) / capCaixa);
 
   abrirModal(`
     <div class="row between" style="margin-bottom:8px">
       <span class="pill ${passandoSede ? 'red' : (gastoTotalDiaL > cotaL ? 'blue' : 'green')}">
-        ${passandoSede ? '⚠️ Alerta de Sede' : (gastoTotalDiaL > cotaL ? '💧 Cota Ultrapassada (Override)' : '✅ Cota em Ordem')}
+        ${passandoSede ? '⚠️ Alerta de Sede' : (gastoTotalDiaL > cotaL ? '💧 Acima da Cota (Rega Manual)' : '✅ Cota em Ordem')}
       </span>
       <span class="t12 mute">${S.ui.locked ? '🔒 Consulta livre' : '🔓 Painel aberto'}</span>
     </div>
-    <h3>🚰 Painel Hídrico & Cota de Água</h3>
+    <h3>🚰 Painel Hídrico & Reserva do Gado</h3>
     <p class="t14 ink2" style="margin-top:4px">
-      Controle do volume diário de água do sítio para proteger o poço e evitar sede nas plantas.
+      Controle da cota diária de irrigação e proteção da reserva mínima da caixa compartilhada com o gado.
     </p>
 
     <div class="card" style="margin-top:12px;background:var(--sub);padding:12px 14px">
@@ -323,7 +386,7 @@ function abrirModalCota() {
         <div class="li"><span>🚰 Cota diária autorizada</span><b>${fmtL(cotaL)}</b></div>
         <div class="li"><span>🌱 Pedido real das culturas</span><b>${fmtL(pedidoRealL)}</b></div>
         <div class="li"><span>⚙️ Programado automático</span><b>${fmtL(liberadoAutoL)}</b></div>
-        <div class="li"><span>💧 Override manual liberado</span><b>${fmtL(manualExtraL)}</b></div>
+        <div class="li"><span>💧 Rega manual extra hoje</span><b>${fmtL(manualExtraL)}</b></div>
         <div class="li" style="border-top:1px dashed var(--line);padding-top:8px">
           <span><b>📊 Total do dia</b></span>
           <b>${fmtL(gastoTotalDiaL)} (${pctCota}%)</b>
@@ -337,10 +400,21 @@ function abrirModalCota() {
 
     <div class="card" style="margin-top:10px;background:var(--card);padding:10px 14px;border:1px solid var(--line)">
       <div class="row between t13">
-        <span>🪣 Caixa d'água de 5.000 L</span>
+        <span>🪣 Caixa d'água de ${fmtL(capCaixa)}</span>
         <b>${fmtL(nivelCaixa)} (${pctCaixa}%)</b>
       </div>
       <div class="bar-track" style="margin-top:6px"><div class="bar-fill" style="width:${pctCaixa}%"></div></div>
+      <div class="row between t12 mute" style="margin-top:6px">
+        <span>🐄 Reserva mínima do gado (automação para antes):</span>
+        <b>${fmtL(reservaGadoL)}</b>
+      </div>
+    </div>
+
+    <div class="alert good" style="margin-top:10px">
+      <span class="ic">🛡️</span>
+      <div class="t12">
+        <b>Isolamento Estrito de Cota Ativo:</b> A cota diária contabiliza <b>exclusivamente</b> os litros entregues enquanto as válvulas próprias do S.A.B.I.Á. (Zona 1 ou Zona 2) estão abertas. Aberturas de registros manuais em PVC, usos externos e relés do sistema <b>L.U.Z.I.A.</b> jamais consomem a cota de irrigação.
+      </div>
     </div>
 
     <div style="display:grid;gap:8px;margin-top:14px">
@@ -475,7 +549,7 @@ function atualizarInputRegar(val) {
     `).join('');
   }
   if (elBtn) {
-    elBtn.textContent = `💧 Ligar Override Agora (${fmtL(calc.litrosTotal)} · ${fmtMin(calc.minTotal)})`;
+    elBtn.textContent = `💧 Regar Agora (${fmtL(calc.litrosTotal)} · ${fmtMin(calc.minTotal)})`;
   }
 }
 
@@ -486,7 +560,7 @@ function confirmarOverrideModal() {
     minutosPorZona: calc.minutosMap,
     litrosPorZona: calc.litrosMap,
     origem: 'app',
-    rotulo: `💧 Override Manual (${calc.modo === 'horas' ? fmtMin(calc.minTotal) : fmtL(calc.litrosTotal)})`,
+    rotulo: `💧 Regar agora (${calc.modo === 'horas' ? fmtMin(calc.minTotal) : fmtL(calc.litrosTotal)})`,
   });
   fecharModal();
   toast(`💧 Rega manual iniciada: ${fmtL(calc.litrosTotal)} (${fmtMin(calc.minTotal)})!`);
@@ -503,18 +577,18 @@ function abrirRegarAgora(zonasIniciais) {
 
   abrirModal(`
     <div class="row between" style="margin-bottom:4px">
-      <h3>💧 Regar Agora (Override Manual)</h3>
-      <span class="pill blue">Força Total</span>
+      <h3>💧 Regar Agora</h3>
+      <span class="pill blue">Ação Manual</span>
     </div>
     <p class="t13 ink2">
-      Ligue a irrigação a qualquer momento. Este comando é um <b>override</b>: entra na conta do dia, mas <b>libera água mesmo se a cota diária já tiver sido atingida</b>.
+      Ligue a irrigação na hora que quiser. Entra na conta do dia, mas <b>libera água mesmo se a cota diária ou a trava automática da caixa já tiverem sido atingidas</b>.
     </p>
 
     ${manualAtivo ? `
       <div class="alert warn">
         <span class="ic">💧</span>
         <div style="flex:1">
-          <b>Override em andamento (${fmtL(S.manual.litrosTotal)} liberados hoje).</b>
+          <b>Rega manual em andamento (${fmtL(S.manual.litrosTotal)} liberados hoje).</b>
           <div class="t12">Você pode somar mais tempo/água abaixo ou parar agora.</div>
           <div style="margin-top:6px">
             <button class="btn danger sm" onclick="cancelarRegaManual();fecharModal()">✕ Parar e cancelar rega manual</button>
@@ -596,7 +670,7 @@ function abrirRegarAgora(zonasIniciais) {
 
     <div style="display:grid;gap:8px;margin-top:14px">
       <button id="btn-confirmar-override" class="btn blue full" onclick="confirmarOverrideModal()">
-        💧 Ligar Override Agora (${fmtL(calc.litrosTotal)} · ${fmtMin(calc.minTotal)})
+        💧 Regar Agora (${fmtL(calc.litrosTotal)} · ${fmtMin(calc.minTotal)})
       </button>
       <button class="btn full" onclick="fecharModal()">Fechar</button>
     </div>
@@ -621,7 +695,7 @@ function abrirChuva() {
   const hojeMm = S.chuvaLocal[hoje()] || 0;
   abrirModal(`
     <h3>☔ "Choveu aqui"</h3>
-    <p class="t14 ink2">Caiu uma chuva no sítio? Anote aqui para o sistema descontar essa água e economizar a caixa de 5.000 L.</p>
+    <p class="t14 ink2">Caiu uma chuva no sítio? Anote aqui para o sistema descontar essa água e poupar a caixa de ${fmtL(S.tank.capacity || 1000)}.</p>
     ${hojeMm > 0 ? `
       <div class="alert good">
         <span class="ic">✅</span>
@@ -1112,14 +1186,36 @@ function abrirAjustes() {
       </div>
     </div>
 
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="field">
-        <label>Cota diária máxima (L)</label>
-        <input ${dis} type="number" step="50" min="100" max="5000" value="${S.quota.daily_L}" onchange="S.quota.daily_L=C.clamp(Number(this.value),100,5000);audit('app','Cota: '+S.quota.daily_L+' L','config');salvarConfigCloud();sincronizarEsp32();salvarLocal();render()" />
+    <!-- Caixa d'Água, Reserva Mínima do Gado e Cota Diária -->
+    <div class="card" style="margin-top:12px;background:var(--sub);padding:13px 14px;border:1px solid var(--line)">
+      <div class="t13 b" style="margin-bottom:8px">🪣 Caixa d'Água, Reserva do Gado & Cota Diária</div>
+      <div class="field" style="margin-top:4px">
+        <label>Capacidade total da caixa d'água (<b>${fmtL(S.tank.capacity || 1000)}</b>)</label>
+        <div class="chips" style="margin-bottom:6px">
+          ${[500, 1000, 2000, 5000].map((cap) => `
+            <button ${dis} class="chip ${(S.tank.capacity || 1000) === cap ? 'sel' : ''}" onclick="S.tank.capacity=${cap};S.tank.level_L=Math.min(S.tank.level_L??${cap},${cap});S.tank.reserve_L=C.clamp(C.reservaMinimaLitros(S.tank),0,${cap});S.tank.reserve_pct=Math.round((100*S.tank.reserve_L)/${cap});audit('app','Capacidade da caixa: ${cap} L','config');salvar();render();abrirAjustes()">${fmtL(cap)}</button>
+          `).join('')}
+        </div>
+        <input ${dis} type="number" step="50" min="100" max="50000" value="${S.tank.capacity || 1000}" onchange="const cap=C.clamp(Number(this.value)||1000,100,50000);S.tank.capacity=cap;S.tank.level_L=Math.min(S.tank.level_L??cap,cap);S.tank.reserve_L=C.clamp(C.reservaMinimaLitros(S.tank),0,cap);S.tank.reserve_pct=Math.round((100*S.tank.reserve_L)/cap);audit('app','Capacidade da caixa: '+cap+' L','config');salvar();render();abrirAjustes()" />
       </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="field">
+          <label>🐄 Reserva mínima do gado (L)</label>
+          <input ${dis} type="number" step="25" min="0" max="${S.tank.capacity || 1000}" value="${Math.round(C.reservaMinimaLitros(S.tank))}" onchange="const cap=S.tank.capacity||1000;const r=C.clamp(Number(this.value)||0,0,cap);S.tank.reserve_L=r;S.tank.reserve_pct=Math.round((100*r)/cap);audit('app','Reserva mínima do gado: '+r+' L','config');salvar();render();abrirAjustes()" />
+        </div>
+        <div class="field">
+          <label>🚰 Cota diária máxima (L/dia)</label>
+          <input ${dis} type="number" step="50" min="100" max="10000" value="${S.quota.daily_L}" onchange="S.quota.daily_L=C.clamp(Number(this.value)||2000,100,10000);audit('app','Cota diária: '+S.quota.daily_L+' L','config');salvar();render()" />
+        </div>
+      </div>
+
       <div class="field">
-        <label>Água na caixa 5.000 L</label>
-        <input ${dis} type="number" step="100" min="0" max="5000" value="${Math.round(S.tank.level_L)}" onchange="S.tank.level_L=C.clamp(Number(this.value),0,5000);salvarConfigCloud();sincronizarEsp32();salvarLocal();render()" />
+        <label>Nível atual estimado na caixa (0 a ${fmtL(S.tank.capacity || 1000)} — atualizado pelo ultrassom)</label>
+        <input ${dis} type="number" step="25" min="0" max="${S.tank.capacity || 1000}" value="${Math.round(S.tank.level_L ?? 850)}" onchange="S.tank.level_L=C.clamp(Number(this.value)||0,0,S.tank.capacity||1000);salvar();render()" />
+      </div>
+      <div class="t12 mute" style="margin-top:6px">
+        🛡️ A irrigação automática nunca baixa a caixa além de <b>${fmtL(C.reservaMinimaLitros(S.tank))}</b>. Se você acionar <b>"Regar agora"</b> manualmente, sua intervenção continua liberada.
       </div>
     </div>
 
@@ -1130,19 +1226,70 @@ function abrirAjustes() {
       </select>
     </div>
 
-    <!-- Seção de Segurança Anti-Griefing (PIN 4 Dígitos) -->
+    <!-- Seção de Segurança Anti-Griefing (PIN Criptografado SHA-256) -->
     <div class="card" style="margin-top:14px;background:var(--sub);padding:12px 14px;border:1px solid var(--line)">
       <div class="row between" style="align-items:center">
         <div>
-          <div class="t13 b">🔒 Segurança Anti-Griefing (PIN)</div>
-          <div class="t12 mute">Exigir senha de 4 dígitos para destravar edições</div>
+          <div class="t13 b">🔒 Segurança Anti-Griefing (SHA-256)</div>
+          <div class="t12 mute">Exigir PIN criptografado de 4 dígitos para destravar edições</div>
         </div>
-        <input ${dis} type="checkbox" style="width:20px;height:20px" ${S.security?.enabled !== false ? 'checked' : ''} onchange="if(!S.security)S.security={pin:'1209',enabled:true};S.security.enabled=this.checked;salvarConfigCloud();salvarLocal();render();toast(this.checked?'🔒 PIN ativado':'🔓 PIN desativado');abrirAjustes()" />
+        <input ${dis} type="checkbox" style="width:20px;height:20px" ${S.security?.enabled !== false ? 'checked' : ''} onchange="if(!S.security)S.security={pinHash:C.DEFAULT_PIN_HASH,enabled:true};S.security.enabled=this.checked;salvarConfigCloud();salvarLocal();render();toast(this.checked?'🔒 PIN ativado':'🔓 PIN desativado');abrirAjustes()" />
       </div>
       <div class="row between" style="margin-top:10px;align-items:center;border-top:1px dashed var(--line);padding-top:8px">
-        <div class="t12 mute">PIN Atual: <b id="pin-display-masked">••••</b> <button class="btn sm" onclick="window._toggleVerPin()" style="padding:2px 8px;font-size:11px;margin-left:4px" title="Ver/Ocultar PIN">👁️</button></div>
-        <button ${dis} class="btn sm" onclick="trocarPinModal()">🔑 Alterar PIN</button>
+        <div class="t12 mute">Status: <b>🔒 PIN Protegido (Zero Texto Claro)</b></div>
+        <button ${dis} class="btn sm" onclick="trocarPinModal()">🔑 Redefinir PIN</button>
       </div>
+    </div>
+
+    <!-- Avisos Sonoros Suaves (Buzzer Ativo 5V PWM "Canto do Sabiá") -->
+    <div class="card" style="margin-top:14px;background:var(--sub);padding:12px 14px;border:1px solid var(--line)">
+      <div class="row between" style="align-items:center;margin-bottom:8px">
+        <div>
+          <div class="t13 b">🎵 Avisos Sonoros do Quadro (Buzzer GPIO 2)</div>
+          <div class="t12 mute">Envelope PWM 24 kHz suave para Buzzer Ativo 5V</div>
+        </div>
+        <button class="btn sm" onclick="enviarComando({acao:'testar_som',evento:'sabia'});toast('🔊 Reproduzindo Canto do Sabiá no ESP32!')">🔊 Testar</button>
+      </div>
+      <div class="seg">
+        <button ${dis} class="${(S.hardware?.buzzer?.modo || 'ativo_suave') === 'ativo_suave' ? 'sel' : ''}" onclick="S.hardware.buzzer.modo='ativo_suave';salvar();render();abrirAjustes()">🐦 Ativo Suave</button>
+        <button ${dis} class="${S.hardware?.buzzer?.modo === 'passivo_melodico' ? 'sel' : ''}" onclick="S.hardware.buzzer.modo='passivo_melodico';salvar();render();abrirAjustes()">🎹 Passivo</button>
+        <button ${dis} class="${S.hardware?.buzzer?.modo === 'mudo' ? 'sel' : ''}" onclick="S.hardware.buzzer.modo='mudo';salvar();render();abrirAjustes()">🔇 Mudo</button>
+      </div>
+      <div class="row between" style="margin-top:10px;gap:10px">
+        <label class="t12 mute" style="margin:0;flex:1">Volume Suave PWM (<b>${S.hardware?.buzzer?.volume_pct ?? 35}%</b>)</label>
+        <input ${dis} type="range" min="15" max="90" step="5" style="max-width:170px" value="${S.hardware?.buzzer?.volume_pct ?? 35}" onchange="S.hardware.buzzer.volume_pct=Number(this.value);salvar();abrirAjustes()" />
+      </div>
+      <div class="row between" style="margin-top:8px">
+        <span class="t12 mute">🌙 Silêncio Noturno (21:00 às 06:00 — não apita na rega das 04h)</span>
+        <input ${dis} type="checkbox" style="width:18px;height:18px" ${S.hardware?.buzzer?.silencio_noturno !== false ? 'checked' : ''} onchange="S.hardware.buzzer.silencio_noturno=this.checked;salvar()" />
+      </div>
+    </div>
+
+    <!-- Hardware Físico do Quadro Elétrico (Relés S.A.B.I.Á. e Botões) -->
+    <div class="card" style="margin-top:14px;background:var(--sub);padding:12px 14px;border:1px solid var(--line)">
+      <div class="t13 b" style="margin-bottom:8px">🔌 Hardware do Quadro Elétrico</div>
+      <div class="list t12">
+        <div class="li">
+          <div><b>🚰 Válvula Mestre no Relé 1 (GPIO 4)</b><div class="mute">Abre junto com a Zona 1 ou Zona 2</div></div>
+          <input ${dis} type="checkbox" style="width:19px;height:19px" ${S.hardware?.valvula_mestre_ativa !== false ? 'checked' : ''} onchange="S.hardware.valvula_mestre_ativa=this.checked;salvar();render()" />
+        </div>
+        <div class="li">
+          <div><b>⚡ Bomba Pressurizadora 12V no Relé 4 (GPIO 18)</b><div class="mute">Reservada para dar pressão futura no sistema</div></div>
+          <input ${dis} type="checkbox" style="width:19px;height:19px" ${S.hardware?.bomba_pressao_12v_ativa ? 'checked' : ''} onchange="S.hardware.bomba_pressao_12v_ativa=this.checked;salvar();render();toast(this.checked?'⚡ Relé 4 (Bomba 12V) ativado!':'⚡ Relé 4 mantido em reserva')" />
+        </div>
+        <div class="li">
+          <div><b>🔘 Botões Físicos Soldados (GPIOs 13, 14, 26, 27)</b><div class="mute">Desligado evita falsos toques com fios desconectados</div></div>
+          <input ${dis} type="checkbox" style="width:19px;height:19px" ${S.hardware?.botoes_fisicos_ativos ? 'checked' : ''} onchange="S.hardware.botoes_fisicos_ativos=this.checked;salvar();render();toast(this.checked?'🔘 Botões físicos habilitados (debounce 80ms)':'🛡️ Pinos dos botões isolados com segurança')" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Ferramentas de Campo: Calibração, Tag NFC & Atualização Remota OTA -->
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
+      <button class="btn" onclick="abrirModalCalibracao('vazao')">🎯 Calibrar Sensores</button>
+      <button class="btn" onclick="abrirModalNfcRede()">📲 Tag NFC & IP Local</button>
+      <button class="btn blue" onclick="abrirModalOta()">🚀 Atualização OTA</button>
+      <button class="btn" onclick="abrirModalMapaReles()">🔌 Mapa Relés 1–8</button>
     </div>
 
     <!-- Telegram & Alertas do Sítio -->
@@ -1211,7 +1358,7 @@ function abrirModalSabia() {
         </div>
         <div class="li" style="padding:6px 0;border-bottom:1px solid var(--line)">
           <span>🌅 <b>2 Turnos no Fresco (04h e 16h):</b></span>
-          <span class="mute">Irriga quando a evaporação é menor e dá tempo para o poço artesiano recompor a caixa de 5.000 L.</span>
+          <span class="mute">Irriga quando a evaporação é menor e dá tempo para o poço recompor a caixa de ${fmtL(S.tank.capacity || 1000)}.</span>
         </div>
         <div class="li" style="padding:6px 0;border-bottom:1px solid var(--line)">
           <span>🛡️ <b>Fila Anti-Colisão (Filtro 120 Mesh):</b></span>
@@ -1282,7 +1429,8 @@ function abrirModalTelegram(aba = 'robo', subtipoAlerta = 'tubo_seco') {
     });
   }
 
-  const botConfigurado = !!(S.site?.telegram_token && S.site?.telegram_chat_id);
+  const segTg = typeof lerSegredoTelegram === 'function' ? lerSegredoTelegram() : { token: '', chat_id: '' };
+  const botConfigurado = !!(segTg.token && segTg.chat_id);
   window._boletimParaEnvio = textoMsg;
 
   window._salvarConfigRoboTelegram = function() {
@@ -1293,22 +1441,30 @@ function abrirModalTelegram(aba = 'robo', subtipoAlerta = 'tubo_seco') {
     const autoTarde = document.getElementById('tg-check-tarde');
     const autoEmerg = document.getElementById('tg-check-emerg');
 
-    if (tokenInput) S.site.telegram_token = tokenInput.value.trim();
-    if (chatInput) S.site.telegram_chat_id = chatInput.value.trim();
+    const tk = tokenInput ? tokenInput.value.trim() : segTg.token;
+    const ch = chatInput ? chatInput.value.trim() : segTg.chat_id;
+    if (typeof salvarSegredoTelegram === 'function') salvarSegredoTelegram(tk, ch);
+    delete S.site.telegram_token;
+    delete S.site.telegram_chat_id;
+
     if (autoManha) S.site.telegram_auto_manha = autoManha.checked;
     if (autoTarde) S.site.telegram_auto_tarde = autoTarde.checked;
     if (autoEmerg) S.site.telegram_auto_emergencias = autoEmerg.checked;
     S.site.telegram_bot_ativo = true;
 
+    // Envia credenciais diretamente para a memória NVS do ESP32 (sem retain público!)
+    if (tk && ch) {
+      enviarComando({ acao: 'ping', tg_token: tk, tg_chat: ch });
+    }
     salvarConfigCloud();
     salvarLocal();
-    toast('💾 Configurações do Telegram salvas!');
+    toast('💾 Configurações do Telegram salvas com segurança!');
     abrirModalTelegram('robo');
   };
 
   window._detectarChatIdTelegram = async function() {
     const tokenInput = document.getElementById('tg-bot-token');
-    const token = tokenInput ? tokenInput.value.trim() : (S.site?.telegram_token || '');
+    const token = tokenInput ? tokenInput.value.trim() : (segTg.token || '');
     if (!token) {
       toast('⚠️ Preencha o Token do Bot antes de detectar o grupo.');
       return;
@@ -1343,8 +1499,9 @@ function abrirModalTelegram(aba = 'robo', subtipoAlerta = 'tubo_seco') {
   };
 
   window._testarDisparoNoGrupoTelegram = async function(customTexto = null) {
-    const token = S.site?.telegram_token;
-    const chatId = S.site?.telegram_chat_id;
+    const segNow = typeof lerSegredoTelegram === 'function' ? lerSegredoTelegram() : { token: '', chat_id: '' };
+    const token = segNow.token;
+    const chatId = segNow.chat_id;
     if (!token || !chatId) {
       toast('⚠️ Configure o Token e o Chat ID do Telegram antes de testar.');
       return;
@@ -1397,8 +1554,8 @@ function abrirModalTelegram(aba = 'robo', subtipoAlerta = 'tubo_seco') {
         </p>
 
         <div class="field">
-          <label>Token do Bot (obtido no @BotFather do Telegram)</label>
-          <input id="tg-bot-token" type="password" placeholder="Ex: 7123456789:AAHkQZp_X9..." value="${esc(S.site?.telegram_token || '')}" />
+          <label>Token do Bot (obtido no @BotFather do Telegram — salvo apenas localmente)</label>
+          <input id="tg-bot-token" type="password" placeholder="Ex: 7123456789:AAHkQZp_X9..." value="${esc(segTg.token || '')}" />
         </div>
 
         <div class="field" style="margin-top:10px">
@@ -1408,7 +1565,7 @@ function abrirModalTelegram(aba = 'robo', subtipoAlerta = 'tubo_seco') {
               🔍 Detectar Automaticamente
             </button>
           </div>
-          <input id="tg-chat-id" type="text" placeholder="Ex: -1001234567890 ou @nomedogrupo" value="${esc(S.site?.telegram_chat_id || '')}" />
+          <input id="tg-chat-id" type="text" placeholder="Ex: -1001234567890 ou @nomedogrupo" value="${esc(segTg.chat_id || '')}" />
         </div>
 
         <div class="locked-note" style="margin-top:12px;font-size:12px;background:var(--green-bg);color:var(--green);border-color:var(--green-bd)">
@@ -1489,3 +1646,762 @@ ${esc(textoMsg)}
 
 // Retrocompatibilidade
 window.abrirModalWhatsApp = abrirModalTelegram;
+
+/* ============================================================================
+ * 10. L.U.Z.I.A. — MAPA FÍSICO DOS 8 RELÉS E EDITOR DE AGENDAS / APELIDOS
+ * ========================================================================== */
+function abrirModalMapaReles() {
+  const tel = S.device?.telemetry || {};
+  const relOn = Array.isArray(tel.relays) ? tel.relays : [];
+
+  const linhas = C.RELAY_MAP.map((rm, idx) => {
+    const chLz = (S.luzia?.reles || []).find((x) => Number(x.rele) === rm.rele);
+    const ligado = !!relOn[idx];
+    let desc = rm.papel;
+    if (!rm.reservado && chLz?.apelido) {
+      desc = `${chLz.apelido} (Canal L.U.Z.I.A.)`;
+    } else if (rm.rele === 4) {
+      desc = S.hardware?.bomba_pressao_12v_ativa
+        ? 'Bomba Hidráulica 12V (Ativa junto às zonas)'
+        : 'Bomba Hidráulica 12V (Reservada p/ uso futuro)';
+    }
+    return `
+      <div class="card" style="padding:11px 13px;background:var(--sub);border:1px solid var(--line);margin-bottom:7px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="min-width:0;flex:1">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="pill ${rm.reservado ? 'blue' : 'violet'}" style="font-size:11px;padding:2px 8px">
+              Relé ${rm.rele} · ${rm.bornera} · GPIO ${rm.gpio}
+            </span>
+            <span class="pill" style="font-size:10.5px;padding:2px 7px">${rm.sistema === 'SABIA' ? '🦅 S.A.B.I.Á.' : '✨ L.U.Z.I.A.'}</span>
+          </div>
+          <div class="t13 b" style="margin-top:4px">${rm.icone} ${esc(desc)}</div>
+        </div>
+        <div>
+          ${rm.reservado
+            ? `<span class="pill ${ligado ? 'green' : ''}" style="font-size:11px">${ligado ? '🟢 ON' : '🔒 Auto'}</span>`
+            : `<button class="btn sm" onclick="abrirModalReleLuzia(${rm.rele})">Configurar →</button>`}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  abrirModal(`
+    <h3>🔌 Mapa Físico da Placa de 8 Relés</h3>
+    <p class="t13 ink2" style="margin-bottom:12px">
+      Identificação exata de cada borne (<b>Relé 1 a Relé 8</b>) para facilitar a ligação dos fios numerados no quadro elétrico:
+    </p>
+    ${linhas}
+    <div class="alert info" style="margin-top:10px">
+      <span class="ic">💡</span>
+      <div class="t12">
+        <b>Dica de Montagem:</b> Os <b>Relés 1 a 4</b> ficam agrupados de um lado da placa para o sistema de irrigação principal (<b>S.A.B.I.Á.</b> + reserva de bomba 12V), e os <b>Relés 5 a 8</b> ficam 100% livres do outro lado para as rotinas do <b>L.U.Z.I.A.</b>!
+      </div>
+    </div>
+    <button class="btn full" style="margin-top:12px" onclick="fecharModal()">Fechar</button>
+  `);
+}
+
+let _luziaDiasTemp = [0, 1, 2, 3, 4, 5, 6];
+
+function salvarApelidoReleLuzia(releNum, apelidoNovo, iconeNovo) {
+  if (S.ui.locked) {
+    solicitarDestravamentoComPin(() => salvarApelidoReleLuzia(releNum, apelidoNovo, iconeNovo));
+    return;
+  }
+  migrarHardwareELuzia(S);
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  if (apelidoNovo !== undefined && apelidoNovo !== null) ch.apelido = String(apelidoNovo).trim().slice(0, 28);
+  if (iconeNovo) ch.icone = iconeNovo;
+  audit('app', `✨ L.U.Z.I.A. · Relé ${releNum} identificado como "${ch.apelido || 'Sem apelido'}"`, 'luzia');
+  enviarComando({ acao: 'luzia_sync', luzia: S.luzia });
+  salvar();
+  render();
+  abrirModalReleLuzia(releNum);
+  toast(`✅ Relé ${releNum} salvo!`);
+}
+
+function alternarDiaLuziaTemp(d, releNum) {
+  if (_luziaDiasTemp.includes(d)) {
+    if (_luziaDiasTemp.length > 1) _luziaDiasTemp = _luziaDiasTemp.filter((x) => x !== d);
+  } else {
+    _luziaDiasTemp.push(d);
+    _luziaDiasTemp.sort((a, b) => a - b);
+  }
+  abrirModalReleLuzia(releNum, 'diaria');
+}
+
+function adicionarRotinaLuzia(releNum, tipo) {
+  if (S.ui.locked) {
+    solicitarDestravamentoComPin(() => adicionarRotinaLuzia(releNum, tipo));
+    return;
+  }
+  migrarHardwareELuzia(S);
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  if ((ch.rotinas || []).length >= 8) {
+    toast('⚠️ Limite de 8 agendas por relé atingido. Remova uma antiga primeiro.');
+    return;
+  }
+
+  const abre = document.getElementById('lz-hora-abre')?.value || '18:00';
+  const fecha = document.getElementById('lz-hora-fecha')?.value || '05:30';
+  let nova;
+
+  if (tipo === 'data') {
+    const dataAbre = document.getElementById('lz-data-abre')?.value || hoje();
+    const dataFecha = document.getElementById('lz-data-fecha')?.value || dataAbre;
+    if (`${dataFecha}T${fecha}` <= `${dataAbre}T${abre}`) {
+      toast('⚠️ A data/hora de fechamento deve ser posterior à abertura!');
+      return;
+    }
+    nova = {
+      id: 'lz_' + Date.now(),
+      ativa: true,
+      tipo: 'data',
+      dataAbre,
+      abre,
+      dataFecha,
+      fecha,
+    };
+  } else {
+    if (abre === fecha) {
+      toast('⚠️ Os horários de abrir e fechar não podem ser idênticos!');
+      return;
+    }
+    const dataInicio = document.getElementById('lz-dt-ini')?.value || '';
+    const dataFim = document.getElementById('lz-dt-fim')?.value || '';
+    nova = {
+      id: 'lz_' + Date.now(),
+      ativa: true,
+      tipo: 'diaria',
+      dias: [..._luziaDiasTemp],
+      abre,
+      fecha,
+      dataInicio: dataInicio || null,
+      dataFim: dataFim || null,
+    };
+  }
+
+  ch.rotinas.push(nova);
+  ch.modo = 'auto';
+  audit('app', `✨ L.U.Z.I.A. · Nova agenda no Relé ${releNum}${ch.apelido ? ' (' + ch.apelido + ')' : ''}: ${abre} → ${fecha}`, 'luzia');
+  enviarComando({ acao: 'luzia_sync', luzia: S.luzia });
+  salvar();
+  render();
+  abrirModalReleLuzia(releNum, tipo);
+  toast('✅ Agenda adicionada ao L.U.Z.I.A.!');
+}
+
+function removerRotinaLuzia(releNum, rotId) {
+  if (S.ui.locked) {
+    solicitarDestravamentoComPin(() => removerRotinaLuzia(releNum, rotId));
+    return;
+  }
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  ch.rotinas = (ch.rotinas || []).filter((x) => x.id !== rotId);
+  enviarComando({ acao: 'luzia_sync', luzia: S.luzia });
+  salvar();
+  render();
+  abrirModalReleLuzia(releNum);
+  toast('🗑️ Agenda removida!');
+}
+
+function alternarRotinaLuziaAtiva(releNum, rotId) {
+  if (S.ui.locked) {
+    solicitarDestravamentoComPin(() => alternarRotinaLuziaAtiva(releNum, rotId));
+    return;
+  }
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  const rot = (ch.rotinas || []).find((x) => x.id === rotId);
+  if (!rot) return;
+  rot.ativa = rot.ativa === false;
+  enviarComando({ acao: 'luzia_sync', luzia: S.luzia });
+  salvar();
+  render();
+  abrirModalReleLuzia(releNum);
+}
+
+function descreverRotinaLuzia(rot) {
+  const diasNomes = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  if (rot.tipo === 'data') {
+    return `📅 ${fmtData(rot.dataAbre)} às <b>${esc(rot.abre)}</b> → ${fmtData(rot.dataFecha || rot.dataAbre)} às <b>${esc(rot.fecha)}</b>`;
+  }
+  const dias = Array.isArray(rot.dias) ? rot.dias : [0, 1, 2, 3, 4, 5, 6];
+  const txtDias = dias.length === 7 ? 'Todos os dias' : dias.map((d) => diasNomes[d]).join(', ');
+  const virada = C.hhmmToMin(rot.abre) > C.hhmmToMin(rot.fecha) ? ' (vira a noite)' : '';
+  const faixaDt = (rot.dataInicio || rot.dataFim)
+    ? ` · Período: ${rot.dataInicio ? fmtData(rot.dataInicio) : 'hoje'} até ${rot.dataFim ? fmtData(rot.dataFim) : 'contínuo'}`
+    : '';
+  return `🔁 <b>${txtDias}</b> · Abre <b>${esc(rot.abre)}</b> → Fecha <b>${esc(rot.fecha)}</b>${virada}${faixaDt}`;
+}
+
+function abrirModalReleLuzia(releNum, tipoNova = 'diaria') {
+  migrarHardwareELuzia(S);
+  const ch = S.luzia.reles.find((r) => Number(r.rele) === Number(releNum));
+  if (!ch) return;
+  const dis = S.ui.locked ? 'disabled style="opacity:.55"' : '';
+  const diasNomes = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+  const sugestoesApelido = [
+    { ic: '💡', nome: 'Lâmpada Externa' },
+    { ic: '🐄', nome: 'Cocho do Gado' },
+    { ic: '🍊', nome: 'Laranjeiras' },
+    { ic: '🌿', nome: 'Pés de Capim' },
+    { ic: '🔦', nome: 'Refletor Vigia' },
+    { ic: '🚿', nome: 'Válvula Auxiliar' },
+  ];
+
+  abrirModal(`
+    <div class="row between" style="margin-bottom:4px">
+      <span class="relay-num-badge">Relé ${ch.rele} · Borne ${ch.bornera} · GPIO ${ch.gpio}</span>
+      <span class="pill violet">✨ L.U.Z.I.A.</span>
+    </div>
+    <h3>${ch.icone || '💡'} Configurar Relé ${ch.rele} ${ch.apelido ? `(${esc(ch.apelido)})` : ''}</h3>
+    <p class="t13 mute">
+      Ativação puramente por data e horário agendados (zero interferência de clima e zero desconto na cota de água).
+    </p>
+    ${avisoCadeado()}
+
+    <!-- 1. Apelido do Relé -->
+    <div class="field">
+      <label>🏷️ Apelido do Relé ${ch.rele} (para identificar os fios facilmente)</label>
+      <div class="chips" style="margin-bottom:8px">
+        ${sugestoesApelido.map((s) => `
+          <button ${dis} class="chip ${ch.apelido === s.nome ? 'sel' : ''}" onclick="salvarApelidoReleLuzia(${ch.rele},'${s.nome}','${s.ic}')">${s.ic} ${s.nome}</button>
+        `).join('')}
+      </div>
+      <div class="row" style="gap:8px">
+        <input ${dis} id="lz-input-apelido" type="text" maxlength="28" value="${esc(ch.apelido)}" placeholder="Ex: Lâmpada externa, Laranjeiras, Cocho..." />
+        <button ${dis} class="btn primary sm" style="white-space:nowrap" onclick="salvarApelidoReleLuzia(${ch.rele},document.getElementById('lz-input-apelido').value)">Salvar Nome</button>
+      </div>
+    </div>
+
+    <!-- 2. Lista de Agendas Cadastradas -->
+    <div class="field">
+      <label>🗓️ Agendas de Abertura e Fechamento (${(ch.rotinas || []).length})</label>
+      ${(ch.rotinas || []).length ? `
+        <div class="card" style="padding:8px 12px;background:var(--sub)">
+          <div class="list t13">
+            ${ch.rotinas.map((rot) => `
+              <div class="li" style="flex-wrap:wrap">
+                <div style="flex:1;min-width:180px;opacity:${rot.ativa === false ? '.5' : '1'}">${descreverRotinaLuzia(rot)}</div>
+                <div class="row" style="gap:6px">
+                  <button ${dis} class="btn sm" style="padding:4px 8px;font-size:11.5px" onclick="alternarRotinaLuziaAtiva(${ch.rele},'${rot.id}')">
+                    ${rot.ativa === false ? '⚪ Off' : '🟢 Ativa'}
+                  </button>
+                  <button ${dis} class="del-btn undo" onclick="removerRotinaLuzia(${ch.rele},'${rot.id}')">✕ Remover</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : '<div class="card t13 mute" style="padding:12px;background:var(--sub)">Nenhuma rotina agendada ainda neste relé. Adicione abaixo!</div>'}
+    </div>
+
+    <!-- 3. Adicionar Nova Rotina -->
+    <div class="card" style="margin-top:14px;background:var(--sub);padding:13px 14px;border:1px dashed var(--violet-bd)">
+      <div class="t13 b" style="margin-bottom:8px">➕ Adicionar Nova Agenda no Relé ${ch.rele}</div>
+      <div class="seg" style="margin-bottom:10px">
+        <button class="${tipoNova === 'diaria' ? 'sel' : ''}" onclick="abrirModalReleLuzia(${ch.rele},'diaria')">🔁 Dias da Semana</button>
+        <button class="${tipoNova === 'data' ? 'sel' : ''}" onclick="abrirModalReleLuzia(${ch.rele},'data')">📅 Data Específica</button>
+      </div>
+
+      ${tipoNova === 'diaria' ? `
+        <label class="t12 b mute" style="display:block;margin-bottom:5px">Dias em que o relé deve abrir:</label>
+        <div class="chips" style="margin-bottom:10px">
+          ${diasNomes.map((nm, idx) => `
+            <button ${dis} class="chip ${_luziaDiasTemp.includes(idx) ? 'sel' : ''}" style="padding:5px 9px;font-size:12px" onclick="alternarDiaLuziaTemp(${idx},${ch.rele})">${nm}</button>
+          `).join('')}
+          <button ${dis} class="chip" style="padding:5px 9px;font-size:12px" onclick="_luziaDiasTemp=[0,1,2,3,4,5,6];abrirModalReleLuzia(${ch.rele},'diaria')">Todos</button>
+        </div>
+        <div class="shifts-grid">
+          <div>
+            <label class="t12 b">🟢 Horário de Abrir (Ligar)</label>
+            <input ${dis} id="lz-hora-abre" type="time" value="18:00" />
+          </div>
+          <div>
+            <label class="t12 b">⚪ Horário de Fechar (Desligar)</label>
+            <input ${dis} id="lz-hora-fecha" type="time" value="05:30" />
+          </div>
+        </div>
+        <div class="shifts-grid" style="margin-top:8px">
+          <div>
+            <label class="t12 mute">Validade inicial (opcional)</label>
+            <input ${dis} id="lz-dt-ini" type="date" />
+          </div>
+          <div>
+            <label class="t12 mute">Validade final (opcional)</label>
+            <input ${dis} id="lz-dt-fim" type="date" />
+          </div>
+        </div>
+      ` : `
+        <div class="shifts-grid">
+          <div>
+            <label class="t12 b">🟢 Data de Abertura</label>
+            <input ${dis} id="lz-data-abre" type="date" value="${hoje()}" />
+          </div>
+          <div>
+            <label class="t12 b">🟢 Hora de Abrir</label>
+            <input ${dis} id="lz-hora-abre" type="time" value="08:00" />
+          </div>
+        </div>
+        <div class="shifts-grid" style="margin-top:8px">
+          <div>
+            <label class="t12 b">⚪ Data de Fechamento</label>
+            <input ${dis} id="lz-data-fecha" type="date" value="${hoje()}" />
+          </div>
+          <div>
+            <label class="t12 b">⚪ Hora de Fechar</label>
+            <input ${dis} id="lz-hora-fecha" type="time" value="09:00" />
+          </div>
+        </div>
+      `}
+
+      <button ${dis} class="btn primary full" style="margin-top:12px" onclick="adicionarRotinaLuzia(${ch.rele},'${tipoNova}')">
+        ➕ Salvar Agenda no Relé ${ch.rele}
+      </button>
+    </div>
+
+    <button class="btn full" style="margin-top:12px" onclick="fecharModal()">Fechar</button>
+  `);
+}
+
+/* ============================================================================
+ * 11. ASSISTENTES GUIADOS DE CALIBRAÇÃO (VAZÃO SF1 & ULTRASSÔNICO DA CAIXA)
+ * ========================================================================== */
+function abrirModalCalibracao(aba = 'vazao') {
+  migrarHardwareELuzia(S);
+  const dis = S.ui.locked ? 'disabled style="opacity:.55"' : '';
+  const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const tel = S.device?.telemetry || {};
+  const pplAtual = tel.sf1_ppl || S.hardware.vazao_cal.pulsos_por_litro || 450.0;
+  const calFlowAtiva = !!tel.cal_flow_active;
+  const pulsosLidos = tel.cal_flow_pulses || 0;
+  const segLidos = tel.cal_flow_sec || 0;
+
+  const ultraCfg = S.hardware.ultrassonico;
+  const learnAtivo = typeof tel.ultra_learn === 'boolean' ? tel.ultra_learn : !!ultraCfg.modo_aprendizado_fundo;
+  const distAtual = (espOnline && tel.ultra_ok && typeof tel.ultra_cm === 'number') ? tel.ultra_cm : ultraCfg.ultima_dist_cm;
+  const topoCm = tel.ultra_top_cm || ultraCfg.dist_topo_cheia_cm || 25;
+  const fundoCm = tel.ultra_bot_cm || ultraCfg.dist_fundo_vazia_cm || 170;
+
+  window._iniciarCalVazaoApp = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._iniciarCalVazaoApp()); return; }
+    const abrirMestre = document.getElementById('chk-cal-mestre')?.checked !== false;
+    enviarComando({ acao: 'calibrar_vazao_iniciar', abrir_mestre: abrirMestre });
+    toast('🚰 Contagem iniciada! Abra o registro manual para encher o balde/garrafa.');
+    setTimeout(() => abrirModalCalibracao('vazao'), 700);
+  };
+
+  window._salvarCalVazaoApp = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._salvarCalVazaoApp()); return; }
+    const litros = parseFloat(document.getElementById('inp-cal-litros')?.value || '0');
+    if (!litros || litros < 0.25) {
+      toast('⚠️ Informe quantos litros reais encheram o recipiente!');
+      return;
+    }
+    if (pulsosLidos >= 15) {
+      const res = C.calcularCalibracaoVazao(pulsosLidos, litros, segLidos);
+      if (!res.ok) { toast('⚠️ ' + res.erro); return; }
+      S.hardware.vazao_cal.pulsos_por_litro = res.pulsosPorLitro;
+      S.hardware.vazao_cal.ultima_calibracao = hoje();
+      S.hardware.vazao_cal.volume_referencia_L = litros;
+      audit('app', `🎯 Sensor SF1 calibrado: ${res.pulsosPorLitro} pulsos/L (${litros} L aferidos)`, 'config');
+    }
+    enviarComando({ acao: 'calibrar_vazao_salvar', litros_reais: litros });
+    salvar();
+    toast('✅ Fator de vazão real salvo na memória do ESP32!');
+    setTimeout(() => abrirModalCalibracao('vazao'), 800);
+  };
+
+  window._alternarAprendizadoFundo = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._alternarAprendizadoFundo()); return; }
+    const novo = !learnAtivo;
+    S.hardware.ultrassonico.modo_aprendizado_fundo = novo;
+    audit('app', novo ? '🎯 Ativou calibração passiva do fundo da caixa' : '🔒 Travou calibração do fundo da caixa (protegido contra tampa aberta)', 'config');
+    enviarComando({ acao: 'ultrassonico_config', learn: novo });
+    salvar();
+    render();
+    abrirModalCalibracao('ultrassonico');
+    toast(novo ? '🎯 Aferição passiva do fundo ATIVADA!' : '🔒 Calibração TRAVADA com segurança!');
+  };
+
+  window._salvarMedidasUltraManuais = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._salvarMedidasUltraManuais()); return; }
+    const t = parseFloat(document.getElementById('inp-ul-topo')?.value || '25');
+    const b = parseFloat(document.getElementById('inp-ul-fundo')?.value || '170');
+    if (t < 18 || b <= t + 15) {
+      toast('⚠️ O nível cheia deve ser ≥ 18 cm (zona morta do sensor) e o fundo pelo menos 15 cm maior!');
+      return;
+    }
+    S.hardware.ultrassonico.dist_topo_cheia_cm = t;
+    S.hardware.ultrassonico.dist_fundo_vazia_cm = b;
+    enviarComando({ acao: 'ultrassonico_config', top_cm: t, bot_cm: b });
+    salvar();
+    render();
+    abrirModalCalibracao('ultrassonico');
+    toast('✅ Limites do sensor ultrassônico salvos!');
+  };
+
+  abrirModal(`
+    <div class="row between" style="margin-bottom:6px">
+      <h3>🎯 Assistentes de Calibração</h3>
+      <span class="pill ${espOnline ? 'green' : 'amber'}">${espOnline ? '🟢 ESP32 Online' : '🟠 ESP32 Offline'}</span>
+    </div>
+    ${avisoCadeado()}
+
+    <div class="seg" style="margin:10px 0 14px">
+      <button class="${aba === 'vazao' ? 'sel' : ''}" onclick="abrirModalCalibracao('vazao')">🚰 Sensor de Vazão (Balde/Tê)</button>
+      <button class="${aba === 'ultrassonico' ? 'sel' : ''}" onclick="abrirModalCalibracao('ultrassonico')">🪣 Caixa d'Água (Ultrassônico)</button>
+    </div>
+
+    ${aba === 'vazao' ? `
+      <div class="card" style="background:var(--sub);padding:14px">
+        <div class="t14 b">🚰 Aferição Prática pelo Tê + Registro Manual (Zero Cronômetro!)</div>
+        <p class="t13 ink2" style="margin-top:4px;line-height:1.45">
+          Você não precisa cronometrar nada: o próprio ESP32 conta cada giro interno do sensor e mede os milissegundos automaticamente!
+        </p>
+        <ol class="t13 ink2" style="margin:8px 0 10px;padding-left:18px;line-height:1.5">
+          <li>Encoste um recipiente de volume conhecido (ex: <b>Garrafa PET de 2 L</b> ou <b>Balde de 10 L</b>) na saída manual após o sensor.</li>
+          <li>Toque em <b>Iniciar Contagem</b> abaixo e abra o registro manual até encher até a boca.</li>
+          <li>Feche o registro manual e toque no volume enchido para gravar!</li>
+        </ol>
+
+        <label class="row" style="gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer">
+          <input ${dis} type="checkbox" id="chk-cal-mestre" checked style="width:18px;height:18px" />
+          <span>Abrir Válvula Mestre (Relé 1) durante o teste (mantém Zonas 1 e 2 fechadas)</span>
+        </label>
+
+        <div class="oled-screen" style="margin-bottom:10px">
+          <div class="oled-head">
+            <span>CONTADOR DO SENSOR SF1 (GPIO 34)</span>
+            <span>${calFlowAtiva ? '🟢 MEDINDO' : 'PARADO'}</span>
+          </div>
+          <div style="font-size:15px;color:#FFF;font-weight:800">
+            Pulsos contados: ${pulsosLidos} · (~${(pulsosLidos / Math.max(1, pplAtual)).toFixed(2)} L)
+          </div>
+          <div>Tempo de fluxo: ${segLidos.toFixed(1)} s | Fator atual salvo: ${Number(pplAtual).toFixed(1)} pulsos/L</div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:12px">
+          <button ${dis} class="btn blue" onclick="window._iniciarCalVazaoApp()">▶️ 1. Iniciar Contagem de Pulsos</button>
+          <button ${dis} class="btn danger" onclick="enviarComando({acao:'calibrar_vazao_cancelar'});setTimeout(()=>abrirModalCalibracao('vazao'),500)">✕ Parar</button>
+        </div>
+
+        <div class="field">
+          <label>2. Qual recipiente você encheu?</label>
+          <div class="chips" style="margin-bottom:8px">
+            ${[
+              { v: 2, lbl: '🍾 Garrafa PET 2 L' },
+              { v: 5, lbl: '🪣 Galão 5 L' },
+              { v: 10, lbl: '🪣 Balde 10 L' },
+              { v: 20, lbl: '🪣 Balde 20 L' },
+            ].map((b) => `<button ${dis} class="chip" onclick="document.getElementById('inp-cal-litros').value='${b.v}'">${b.lbl}</button>`).join('')}
+          </div>
+          <div class="row" style="gap:8px">
+            <input ${dis} id="inp-cal-litros" type="number" step="0.1" min="0.5" max="200" value="5" placeholder="Litros reais (ex: 5)" />
+            <button ${dis} class="btn primary" style="white-space:nowrap" onclick="window._salvarCalVazaoApp()">✅ 3. Salvar Real</button>
+          </div>
+        </div>
+
+        <!-- Sessão Opcional de Prova Real ("Tirar a Teima" disparando X litros exatos na Válvula Mestre) -->
+        <details style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
+          <summary class="t13 b" style="color:var(--blue)">🔬 Teste Opcional de Prova Real (Disparar Volume Exato)</summary>
+          <p class="t12 mute" style="margin-top:6px;line-height:1.45">
+            Quer tirar a prova real da calibração? Deixe o registro manual do Tê aberto apontando para uma garrafa ou balde vazio, escolha quantos litros quer despejar e o ESP32 abrirá a <b>Válvula Mestre (Relé 1)</b> e a fechará sozinho no pulso exato!
+          </p>
+          <div class="oled-screen" style="margin:8px 0">
+            <div class="oled-head">
+              <span>PROVA REAL AUTOMÁTICA (RELÉ 1)</span>
+              <span>${tel.test_flow_active ? '💧 ENCHENDO...' : (tel.test_flow_done ? '✅ CONCLUÍDO' : 'PRONTO')}</span>
+            </div>
+            <div style="color:#FFF;font-weight:800">
+              Entregue no teste: ${((tel.test_flow_pulses || 0) / Math.max(1, pplAtual)).toFixed(2)} L / ${(tel.test_flow_target_L || 0).toFixed(2)} L
+            </div>
+            <div>Pulsos cortados via hardware: ${tel.test_flow_pulses || 0} pulsos</div>
+          </div>
+          <div class="chips" style="margin-bottom:8px">
+            ${[1, 2, 5, 10].map((v) => `<button ${dis} class="chip" onclick="document.getElementById('inp-prova-litros').value='${v}'">${v} L${v === 2 ? ' (PET)' : ''}</button>`).join('')}
+          </div>
+          <div class="row" style="gap:8px">
+            <input ${dis} id="inp-prova-litros" type="number" step="0.5" min="0.5" max="50" value="2" placeholder="Litros (ex: 2)" />
+            <button ${dis} class="btn blue" style="white-space:nowrap" onclick="if(S.ui.locked){solicitarDestravamentoComPin(()=>this.click());return;} const l=parseFloat(document.getElementById('inp-prova-litros').value||'2'); enviarComando({acao:'teste_vazao_disparar',litros_alvo:l}); toast('💧 Disparando '+l+' L exatos na Válvula Mestre!')">▶️ Disparar</button>
+            <button ${dis} class="btn danger" onclick="enviarComando({acao:'teste_vazao_cancelar'});toast('🛑 Teste interrompido!')">🛑</button>
+          </div>
+        </details>
+      </div>
+    ` : `
+      <div class="card" style="background:var(--sub);padding:14px">
+        <div class="row between" style="align-items:flex-start;gap:10px">
+          <div style="flex:1">
+            <div class="t14 b">🪣 Calibração Passiva Automática do Fundo da Caixa</div>
+            <p class="t12 mute" style="margin-top:3px;line-height:1.45">
+              Zero contas de diâmetro ou trena! Com este modo <b>Ligado</b>, sempre que a água baixar até uma nova profundidade estável (6 leituras seguidas firmes), o ESP32 atualiza sozinho o fundo real. <b>Após a caixa secar uma vez, desligue/trave</b> para que abrir a tampa da caixa nunca bagunce a medida!
+            </p>
+          </div>
+        </div>
+
+        <!-- Chave Principal Liga / Desliga da Calibração Passiva -->
+        <div class="card" style="margin-top:12px;padding:12px 14px;background:${learnAtivo ? 'var(--amber-bg)' : 'var(--green-bg)'};border:1px solid ${learnAtivo ? 'var(--amber-bd)' : 'var(--green-bd)'}">
+          <div class="row between">
+            <div>
+              <div class="t13 b" style="color:${learnAtivo ? 'var(--amber)' : 'var(--green)'}">
+                ${learnAtivo ? '🎯 Aprendizado do Fundo: LIGADO (Aferindo)' : '🔒 Fundo da Caixa: TRAVADO (Protegido)'}
+              </div>
+              <div class="t12 ink2" style="margin-top:2px">
+                ${learnAtivo
+                  ? 'Não abra a tampa da caixa enquanto estiver aferindo o fundo.'
+                  : 'Seguro contra abertura humana da tampa (filtro anti-salto ativo!).'}
+              </div>
+            </div>
+            <button ${dis} class="btn sm ${learnAtivo ? 'primary' : ''}" style="background:var(--card)" onclick="window._alternarAprendizadoFundo()">
+              ${learnAtivo ? '🔒 Travar Agora' : '🎯 Ligar Aferição'}
+            </button>
+          </div>
+        </div>
+
+        <!-- Leitura ao Vivo do Sensor Ultrassônico -->
+        <div class="oled-screen" style="margin-top:10px">
+          <div class="oled-head">
+            <span>ULTRASSÔNICO À PROVA D'ÁGUA (TRIG 32 / ECHO 33)</span>
+            <span>${tel.ultra_ok ? '🟢 ECO OK' : 'AGUARDANDO'}</span>
+          </div>
+          <div style="color:#FFF;font-weight:800">
+            Distância até a água agora: ${distAtual ? `${Number(distAtual).toFixed(1)} cm` : '-- cm'}
+            ${tel.ultra_lid ? ' ⚠️ [TAMPA ABERTA IGNORADA]' : ''}
+          </div>
+          <div>Topo 100% cheia: ${Number(topoCm).toFixed(1)} cm | Fundo 0% seca: ${Number(fundoCm).toFixed(1)} cm</div>
+          <div>Lâmina útil total: ${Math.max(15, fundoCm - topoCm).toFixed(1)} cm → Volume estimado: ${fmtL(S.tank.level_L)}</div>
+        </div>
+
+        <!-- Atalhos de 1 Toque (Sem Usar o Cérebro!) -->
+        <div class="field">
+          <label>⚡ Atalhos Rápidos de 1 Toque (Opcional):</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <button ${dis} class="btn primary sm" onclick="enviarComando({acao:'ultrassonico_marcar_cheia'});toast('🪣 Topo 100% cheia capturado do sensor!');setTimeout(()=>abrirModalCalibracao('ultrassonico'),700)">
+              🪣 A Caixa Está Cheia Agora
+            </button>
+            <button ${dis} class="btn sm" onclick="enviarComando({acao:'ultrassonico_marcar_vazia'});S.hardware.ultrassonico.modo_aprendizado_fundo=false;salvar();toast('🏜️ Fundo salvo e calibração travada!');setTimeout(()=>abrirModalCalibracao('ultrassonico'),700)">
+              🏜️ Secou Agora (Salvar & Travar)
+            </button>
+          </div>
+        </div>
+
+        <details style="margin-top:12px">
+          <summary class="t12 mute b">⚙️ Ajuste manual avançado em centímetros (caixa ${fmtL(S.tank.capacity || 1000)})</summary>
+          <div class="alert info" style="margin-top:8px">
+            <span class="ic">📏</span>
+            <div class="t12">
+              <b>Nota física do sensor à prova d'água (JSN-SR04T):</b> Mantenha a sonda na tampa a pelo menos <b>22–25 cm</b> acima do nível máximo da boia mecânica (zona morta acústica). Caixas de 1.000 L costumam ter cerca de <b>65 a 80 cm</b> de lâmina útil de água.
+            </div>
+          </div>
+          <div class="shifts-grid" style="margin-top:8px">
+            <div>
+              <label class="t12 b">Distância Cheia 100% (cm)</label>
+              <input ${dis} id="inp-ul-topo" type="number" min="18" max="150" step="1" value="${Math.round(topoCm)}" />
+            </div>
+            <div>
+              <label class="t12 b">Distância Fundo 0% (cm)</label>
+              <input ${dis} id="inp-ul-fundo" type="number" min="50" max="380" step="1" value="${Math.round(fundoCm)}" />
+            </div>
+          </div>
+          <button ${dis} class="btn full sm" style="margin-top:8px" onclick="window._salvarMedidasUltraManuais()">💾 Salvar Distâncias Manuais</button>
+        </details>
+      </div>
+    `}
+
+    <button class="btn full" style="margin-top:12px" onclick="fecharModal()">Fechar</button>
+  `);
+}
+
+/* ============================================================================
+ * 12. REDE LOCAL / TAG NFC (SEM INTERNET) & ATUALIZAÇÃO REMOTA OTA
+ * ========================================================================== */
+function abrirModalNfcRede() {
+  migrarHardwareELuzia(S);
+  const dis = S.ui.locked ? 'disabled style="opacity:.55"' : '';
+  const tel = S.device?.telemetry || {};
+  const ipAtual = (tel.ip && tel.ip !== '0.0.0.0') ? tel.ip : (S.hardware.rede_local.ip_estatico || '');
+  const urlNfcRecomendada = ipAtual ? `http://${ipAtual}/` : `http://${S.hardware.rede_local.mdns_host || 'irriga'}.local/`;
+
+  window._salvarRedeLocalNfc = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._salvarRedeLocalNfc()); return; }
+    const ssid = document.getElementById('nfc-ssid')?.value.trim() || '';
+    const pass = document.getElementById('nfc-pass')?.value || '';
+    const ipFixo = document.getElementById('nfc-ip-fixo')?.value.trim() || '';
+    const gw = document.getElementById('nfc-gw')?.value.trim() || '';
+
+    S.hardware.rede_local.ip_estatico = ipFixo;
+    S.hardware.rede_local.gateway = gw;
+    if (ipFixo) S.device.url = `http://${ipFixo}`;
+
+    if (ssid) {
+      enviarComando({ acao: 'config_wifi', ssid, pass, static_ip: ipFixo, gateway: gw });
+      toast(`📡 Wi-Fi "${ssid}" e IP fixo enviados ao ESP32!`);
+    } else {
+      salvar();
+      toast('💾 Endereço local salvo no aplicativo!');
+    }
+    abrirModalNfcRede();
+  };
+
+  abrirModal(`
+    <h3>📲 Acesso Presencial via Tag NFC (Zero Internet)</h3>
+    <p class="t13 ink2">
+      O próprio ESP32 hospeda o <b>Console Presencial Completo</b> na memória interna dele! Assim, ao encostar o celular na Tag NFC colada no quadro elétrico, a tela abre direto pelo Wi-Fi local em menos de 1 segundo — <b>mesmo que a internet do sítio tenha caído</b>.
+    </p>
+    ${avisoCadeado()}
+
+    <div class="card" style="margin-top:12px;background:var(--blue-bg);border:1px solid var(--blue-bd);padding:13px 14px">
+      <div class="t12 b" style="color:var(--blue);text-transform:uppercase">🔗 Link Oficial para Gravar na Tag NFC</div>
+      <div class="row between" style="margin-top:6px">
+        <code style="font-size:15px;font-weight:800;color:var(--blue)">${esc(urlNfcRecomendada)}</code>
+        <button class="btn blue sm" onclick="navigator.clipboard?.writeText('${esc(urlNfcRecomendada)}');toast('📋 Link copiado para gravar na Tag NFC!')">📋 Copiar Link</button>
+      </div>
+      <div class="t12 ink2" style="margin-top:6px">
+        • Também responde via mDNS em <b>http://irriga.local/</b> (iPhone/PC/Android 12+).<br/>
+        • Se até o roteador Wi-Fi da fazenda desligar, o ESP32 cria automaticamente o Wi-Fi direto de emergência <b>Irriga.ai-Local</b> (<code>http://192.168.4.1/</code>)!
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px;background:var(--sub);padding:13px 14px">
+      <div class="t13 b" style="margin-bottom:6px">📶 Configurar Wi-Fi do Sítio & IP Estático no ESP32</div>
+      <div class="field" style="margin-top:6px">
+        <label>Nome do Wi-Fi do Sítio (SSID)</label>
+        <input ${dis} id="nfc-ssid" type="text" value="${esc(tel.wifi_ssid || '')}" placeholder="Ex: WiFi_Fazenda" />
+      </div>
+      <div class="field">
+        <label>Senha do Wi-Fi</label>
+        <input ${dis} id="nfc-pass" type="password" placeholder="Digite para configurar/alterar" />
+      </div>
+      <div class="shifts-grid">
+        <div class="field">
+          <label>IP Estático Fixo (Recomendado p/ Tag NFC)</label>
+          <input ${dis} id="nfc-ip-fixo" type="text" value="${esc(ipAtual)}" placeholder="Ex: 192.168.1.150" />
+        </div>
+        <div class="field">
+          <label>Gateway do Roteador</label>
+          <input ${dis} id="nfc-gw" type="text" value="${esc(S.hardware.rede_local.gateway || '')}" placeholder="Ex: 192.168.1.1" />
+        </div>
+      </div>
+      <button ${dis} class="btn primary full" style="margin-top:12px" onclick="window._salvarRedeLocalNfc()">
+        💾 Enviar Wi-Fi e IP Fixo para o ESP32
+      </button>
+    </div>
+
+    <div class="alert good" style="margin-top:10px">
+      <span class="ic">🏷️</span>
+      <div class="t12">
+        <b>Como gravar a Tag NFC em 30 segundos:</b> Baixe o app gratuito <b>NFC Tools</b> (iPhone ou Android) → aba <b>Escrever</b> → <b>Adicionar registro</b> → <b>URL / URI</b> → cole <code>${esc(urlNfcRecomendada)}</code> e encoste na etiqueta NFC!
+      </div>
+    </div>
+
+    <button class="btn full" style="margin-top:12px" onclick="fecharModal()">Fechar</button>
+  `);
+}
+
+function abrirModalOta() {
+  const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const tel = S.device?.telemetry || {};
+  const verHw = tel.v || S.hardware?.ota?.versao_atual || '2.0.0';
+  const localBase = typeof obterUrlBaseLocalEsp32 === 'function' ? obterUrlBaseLocalEsp32() : '';
+
+  window._dispararOtaRemoto = function() {
+    const url = document.getElementById('ota-remoto-url')?.value.trim() || '';
+    const pin = document.getElementById('ota-remoto-pin')?.value.trim() || '';
+    if (!url.startsWith('https://') && !url.startsWith('http://')) {
+      toast('⚠️ Cole uma URL válida do arquivo firmware.bin (ex: GitHub Releases)!');
+      return;
+    }
+    if (!C.verificarPin(pin, S.security?.pinHash || C.DEFAULT_PIN_HASH)) {
+      toast('❌ PIN incorreto! A atualização remota exige confirmação do PIN.');
+      return;
+    }
+    S.hardware.ota.manifest_url = url;
+    S.hardware.ota.ultimo_update = hoje();
+    audit('app', `🚀 Disparou atualização remota OTA no ESP32 (${url})`, 'config');
+    enviarComando({
+      acao: 'ota_remoto',
+      url,
+      auth_hash: C.hashPin(pin),
+    });
+    fecharModal();
+    toast('🚀 Comando OTA enviado! O ESP32 fechará as válvulas, baixará o firmware e reiniciará em ~30s.');
+  };
+
+  window._enviarArquivoOtaLocal = async function() {
+    const f = document.getElementById('ota-local-bin')?.files?.[0];
+    const targetUrl = (document.getElementById('ota-local-ip')?.value.trim() || localBase || '').replace(/\/$/, '');
+    if (!f) { toast('⚠️ Selecione o arquivo firmware.bin compilado!'); return; }
+    if (!targetUrl) { toast('⚠️ Informe o endereço local do ESP32 (ex: http://192.168.1.150)!'); return; }
+    toast('⏳ Enviando firmware.bin diretamente ao ESP32 pela rede local...');
+    const fd = new FormData();
+    fd.append('update', f);
+    try {
+      const r = await fetch(targetUrl + '/api/ota', { method: 'POST', body: fd });
+      const txt = await r.text();
+      toast('✅ ' + txt + ' Aguarde o ESP32 reiniciar.');
+      fecharModal();
+    } catch (e) {
+      toast('ℹ️ Upload finalizado ou bloqueado por HTTPS (use http://' + targetUrl.replace(/^https?:\/\//, '') + '/ direto no navegador).');
+    }
+  };
+
+  abrirModal(`
+    <div class="row between" style="margin-bottom:6px">
+      <h3>🚀 Atualização Over-The-Air (OTA)</h3>
+      <span class="pill ${espOnline ? 'green' : 'amber'}">ESP32 v${esc(verHw)}</span>
+    </div>
+    <p class="t13 ink2">
+      Atualize o software do ESP32 <b>de outra cidade pela internet</b> ou localmente no sítio, sem precisar abrir o quadro elétrico nem conectar cabo USB.
+    </p>
+
+    <div class="alert good" style="margin-top:10px">
+      <span class="ic">🛡️</span>
+      <div class="t12">
+        <b>Segurança Dual-Partition (Anti-Brick):</b> Antes de atualizar, o S.A.B.I.Á. fecha todas as válvulas. O novo firmware é gravado na partição secundária (<code>app1</code>): se a internet do sítio oscilar no meio do download, a versão atual (<code>app0</code>) continua rodando intacta!
+      </div>
+    </div>
+
+    <!-- Opção 1: OTA Remoto (De Outra Cidade via HTTPS / GitHub Releases) -->
+    <div class="card" style="margin-top:12px;background:var(--sub);padding:14px">
+      <div class="t13 b">☁️ 1. Atualizar à Distância (Outra Cidade via Nuvem)</div>
+      <p class="t12 mute" style="margin-top:3px">
+        Basta subir o código no GitHub (a GitHub Action gera o <code>firmware.bin</code> automaticamente) ou hospedar o <code>.bin</code> em qualquer link HTTPS direto e colar abaixo:
+      </p>
+      <div class="field">
+        <label>URL HTTPS do arquivo <code>firmware.bin</code></label>
+        <input id="ota-remoto-url" type="url" value="${esc(S.hardware?.ota?.manifest_url || '')}" placeholder="https://github.com/.../releases/download/v2.0.1/firmware.bin" />
+      </div>
+      <div class="field">
+        <label>Confirme seu PIN de 4 dígitos para autorizar a gravação</label>
+        <input id="ota-remoto-pin" type="password" maxlength="4" inputmode="numeric" placeholder="••••" style="max-width:160px;letter-spacing:6px;text-align:center" />
+      </div>
+      <button class="btn blue full" style="margin-top:10px" onclick="window._dispararOtaRemoto()">
+        🚀 Disparar Atualização Remota no ESP32
+      </button>
+    </div>
+
+    <!-- Opção 2: OTA Local (Presencial via Wi-Fi / Tag NFC sem Internet) -->
+    <details class="card" style="margin-top:10px;background:var(--sub);padding:12px 14px">
+      <summary class="t13 b">📶 2. Atualizar Presencialmente sem Internet (Upload .bin Local)</summary>
+      <div class="field" style="margin-top:10px">
+        <label>Endereço Local do ESP32</label>
+        <input id="ota-local-ip" type="text" value="${esc(localBase || (tel.ip ? 'http://' + tel.ip : 'http://irriga.local'))}" />
+      </div>
+      <div class="field">
+        <label>Arquivo <code>firmware.bin</code></label>
+        <input id="ota-local-bin" type="file" accept=".bin" />
+      </div>
+      <button class="btn full sm" style="margin-top:10px" onclick="window._enviarArquivoOtaLocal()">
+        ⬆️ Enviar .bin pela Rede Local
+      </button>
+    </details>
+
+    <button class="btn full" style="margin-top:12px" onclick="fecharModal()">Fechar</button>
+  `);
+}
+

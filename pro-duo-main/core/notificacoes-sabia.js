@@ -32,7 +32,7 @@
     // 1. Alerta de Colheita Próxima (Organização da Família, Caixaria e Compradores)
     (S.zones || []).forEach((z) => {
       if (!z.enabled || !z.crop) return;
-      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr));
+      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr) + 1);
       if (cd && cd.diasParaColher <= 7) {
         if (cd.diasParaColher <= 2) {
           dicas.push(`🧺 *MUTIRÃO DE COLHEITA (${cd.crop.nome.toUpperCase()}):* Faltam apenas *${cd.diasParaColher} dias* para colher na ${z.nome.split('—')[0].trim()}! Hora de reunir o pessoal, providenciar caixaria e fechar os compradores da feira/Ceasa.`);
@@ -45,7 +45,7 @@
     // 2. Alerta de Reta Final e Restrição Hídrica (Açúcar °Brix / Casca Firme)
     (S.zones || []).forEach((z) => {
       if (!z.enabled || !z.crop) return;
-      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr));
+      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr) + 1);
       if (cd && cd.retaFinal && cd.crop.reta_final) {
         dicas.push(`🍯 *Manejo de Reta Final (${cd.crop.nome}):* A ${z.nome.split('—')[0].trim()} está na fase final de maturação. O sistema reduziu a rega para ${cd.crop.reta_final.motivo}. Se a terra parecer mais seca nos próximos dias, isso é correto e intencional!`);
       }
@@ -62,7 +62,7 @@
     // 4. Floração e Pegamento de Frutos (Fase Nobre que não pode faltar água)
     (S.zones || []).forEach((z) => {
       if (!z.enabled || !z.crop) return;
-      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr));
+      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hojeStr) + 1);
       if (cd && cd.critica && !cd.retaFinal) {
         dicas.push(`🌸 *Fase de Floração/Frutificação (${cd.crop.nome}):* A cultura está no ponto que mais exige água no ciclo todo. A irrigação foi reforçada para segurar a florada e garantir que os frutos vinguem sem abortar.`);
       }
@@ -79,7 +79,7 @@
 
     // 6. Chuva na Roça
     if (rainProb >= 40) {
-      dicas.push(`🌧️ *Previsão de chuva hoje (${rainProb}% de chance):* Se chover na roça, anote no app pelo botão *"☔ Choveu Aqui"* para o sistema guardar a água da caixa de 5.000 L para os dias secos.`);
+      dicas.push(`🌧️ *Previsão de chuva hoje (${rainProb}% de chance):* Se chover na roça, anote no app pelo botão *"☔ Choveu Aqui"* para o sistema poupar a água da caixa.`);
     }
 
     return dicas.length > 0
@@ -94,10 +94,11 @@
     const hoje = dataStr || Core.isoDate(new Date());
     const plano = P?.pHoje || Core.planejarDia(S, [], hoje);
     const clima = plano.clima || Core.climatologia(hoje);
-    const nivelCaixa = S.tank?.level_L ?? 3750;
-    const capCaixa = S.tank?.capacity || 5000;
+    const capCaixa = S.tank?.capacity || 1000;
+    const nivelCaixa = S.tank?.level_L ?? Math.round(capCaixa * 0.85);
+    const reservaL = Core.reservaMinimaLitros ? Core.reservaMinimaLitros(S.tank) : 300;
     const pctCaixa = Math.round((100 * nivelCaixa) / capCaixa);
-    const cotaDiaria = S.quota?.daily_L || 1000;
+    const cotaDiaria = S.quota?.daily_L || 2000;
 
     let totalManha = 0;
     const linhasZonas = [];
@@ -107,9 +108,9 @@
         linhasZonas.push(`• *${z.nome.split('—')[0].trim()}:* 🟫 Canteiro livre (em descanso / preparo)`);
         return;
       }
-      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hoje));
+      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hoje) + 1);
       const dadosZona = plano.porZona ? plano.porZona[idx] : null;
-      const volTurnoManha = dadosZona ? Math.round(dadosZona.litros * 0.60) : 0;
+      const volTurnoManha = dadosZona ? Math.round(dadosZona.litrosManha ?? (dadosZona.litros * 0.60)) : 0;
       totalManha += volTurnoManha;
 
       const emoji = cd?.crop?.emoji || '🌱';
@@ -131,7 +132,7 @@ ${linhasZonas.join('\n')}
 📊 *Água & Reservatório:*
 • 💧 Regado na fresca das 04h: *${fmtL(totalManha)}*
 • 🚰 Cota reservada p/ o dia: *${fmtL(cotaDiaria)}*
-• 🪣 Nível da Caixa de 5.000 L: *${fmtL(nivelCaixa)}* (${pctCaixa}%)
+• 🪣 Nível da Caixa (${fmtL(capCaixa)}): *${fmtL(nivelCaixa)}* (${pctCaixa}% · Reserva gado: ${fmtL(reservaL)})
 
 🌤️ *Tempo Hoje:* Máx: *${Math.round(clima.tmax ?? 33)}°C* | Vento: *${Math.round(clima.wind ?? 18)} km/h* ${clima.rain_prob >= 30 ? `| 🌧️ *${clima.rain_prob}% de chuva*` : ''}
 
@@ -147,10 +148,11 @@ ${proTip}
   function gerarResumoTarde(S, P, dataStr, totalEntregueDiaL) {
     const hoje = dataStr || Core.isoDate(new Date());
     const plano = P?.pHoje || Core.planejarDia(S, [], hoje);
-    const nivelCaixa = S.tank?.level_L ?? 3750;
-    const capCaixa = S.tank?.capacity || 5000;
+    const capCaixa = S.tank?.capacity || 1000;
+    const nivelCaixa = S.tank?.level_L ?? Math.round(capCaixa * 0.85);
+    const reservaL = Core.reservaMinimaLitros ? Core.reservaMinimaLitros(S.tank) : 300;
     const pctCaixa = Math.round((100 * nivelCaixa) / capCaixa);
-    const cotaDiaria = S.quota?.daily_L || 1000;
+    const cotaDiaria = S.quota?.daily_L || 2000;
 
     const gastoReal = typeof totalEntregueDiaL === 'number' && totalEntregueDiaL > 0
       ? Math.round(totalEntregueDiaL)
@@ -164,7 +166,7 @@ ${proTip}
         linhasZonas.push(`• *${z.nome.split('—')[0].trim()}:* 🟫 Canteiro livre`);
         return;
       }
-      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hoje));
+      const cd = Core.cropDay(z.crop.id, Core.daysBetween(z.crop.plantio, hoje) + 1);
       const dadosZona = plano.porZona ? plano.porZona[idx] : null;
       const volTotalZona = dadosZona ? Math.round(dadosZona.litros) : 0;
       const emoji = cd?.crop?.emoji || '🌱';
@@ -182,7 +184,7 @@ ${linhasZonas.join('\n')}
 • 💧 Água total aplicada hoje: *${fmtL(gastoReal)}* (Turno 04h + Turno 16h)
 • 🎯 Cota autorizada: *${fmtL(cotaDiaria)}*
 • 💚 Economia guardada na caixa: *${fmtL(saldoCota)}*
-• 🪣 Caixa de 5.000 L: *${fmtL(nivelCaixa)}* (${pctCaixa}%)
+• 🪣 Caixa (${fmtL(capCaixa)}): *${fmtL(nivelCaixa)}* (${pctCaixa}% · Reserva gado: ${fmtL(reservaL)})
 
 🌅 Todas as válvulas estão fechadas. Próxima rega automática programada para amanhã às *04:00*.`;
   }
@@ -205,7 +207,7 @@ A válvula da *Zona ${dados.zona || 1}* abriu para irrigar, mas o sensor registr
 
 🛠️ *Ações necessárias no sítio:*
 1. Verificar se a bomba auxiliar do poço/caixa está ligada.
-2. Conferir se o registro geral da saída da caixa de 5.000 L está aberto.
+2. Conferir se o registro geral da saída da caixa d'água está aberto.
 3. Checar se houve entupimento grosso ou entrada de ar na sucção.
 
 🛡️ *O SABIÁ desligou o sistema imediatamente para proteger a bomba contra queima a seco.*`;
@@ -217,8 +219,8 @@ A válvula da *Zona ${dados.zona || 1}* abriu para irrigar, mas o sensor registr
 ⚠️ O volume da caixa d'água caiu para *${fmtL(dados.nivel_L || 1000)}* (*${dados.pct || 20}%*), atingindo o limite de segurança da propriedade.
 
 🛑 *Medida adotada:*
-O SABIÁ suspendeu as irrigações automáticas para não esgotar as torneiras da casa.
-👉 Ligar a bomba do poço artesiano para reabastecer a caixa.`;
+O SABIÁ suspendeu as irrigações automáticas para proteger a reserva mínima de água do gado.
+👉 Verificar a reposição de água do poço/boia na caixa.`;
 
       case 'filtro_sujo':
         return `🧹 *AVISO DE MANUTENÇÃO: LAVAR FILTRO 120 MESH* 🧹

@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const net = require('net');
 
 // Módulos do SABIÁ
 const Core = require('../core/irriga-core.js');
@@ -44,6 +45,97 @@ let ultimoAlertaDisparadoTs = 0;
 let ultimoPingSabiaTs = Date.now();
 let alerta24hDisparado = false;
 let estadoAtual = Core.estadoPadrao();
+estadoAtual.zones[0].crop = null;
+estadoAtual.zones[1].crop = null;
+
+/**
+ * Lê a configuração retida real da fazenda no broker MQTT (sem dependências npm externas!)
+ */
+function sincronizarEstadoRetidoMqtt(timeoutMs = 3500) {
+  return new Promise((resolve) => {
+    const topic = 'irriga-ai/ceo-hugovinicius/config';
+    const clientId = 'sabia-bot-' + Math.random().toString(16).slice(2, 8);
+    const sock = new net.Socket();
+    let concluido = false;
+    let rxBuf = Buffer.alloc(0);
+
+    const finalizar = () => {
+      if (concluido) return;
+      concluido = true;
+      try { sock.destroy(); } catch (e) {}
+      resolve(estadoAtual);
+    };
+    const timer = setTimeout(finalizar, timeoutMs);
+
+    const encodeStr = (s) => {
+      const b = Buffer.from(s, 'utf8');
+      const len = Buffer.alloc(2);
+      len.writeUInt16BE(b.length, 0);
+      return Buffer.concat([len, b]);
+    };
+    const encodeVarLen = (x) => {
+      const out = [];
+      do {
+        let d = x % 128;
+        x = Math.floor(x / 128);
+        if (x > 0) d |= 0x80;
+        out.push(d);
+      } while (x > 0);
+      return Buffer.from(out);
+    };
+
+    sock.connect(1883, 'broker.hivemq.com', () => {
+      const vh = Buffer.from([0x00, 0x04, 0x4d, 0x51, 0x54, 0x54, 0x04, 0x02, 0x00, 0x1e]);
+      const pl = encodeStr(clientId);
+      const pkt = Buffer.concat([Buffer.from([0x10]), encodeVarLen(vh.length + pl.length), vh, pl]);
+      sock.write(pkt);
+    });
+
+    sock.on('data', (chunk) => {
+      rxBuf = Buffer.concat([rxBuf, chunk]);
+      while (rxBuf.length >= 2) {
+        const type = rxBuf[0] >> 4;
+        let mult = 1, remLen = 0, idx = 1;
+        while (idx < rxBuf.length) {
+          const b = rxBuf[idx++];
+          remLen += (b & 127) * mult;
+          mult *= 128;
+          if ((b & 128) === 0) break;
+        }
+        if (rxBuf.length < idx + remLen) break;
+        const body = rxBuf.slice(idx, idx + remLen);
+        rxBuf = rxBuf.slice(idx + remLen);
+
+        if (type === 2) { // CONNACK -> envia SUBSCRIBE
+          const subBody = Buffer.concat([Buffer.from([0x00, 0x01]), encodeStr(topic), Buffer.from([0x00])]);
+          sock.write(Buffer.concat([Buffer.from([0x82]), encodeVarLen(subBody.length), subBody]));
+        } else if (type === 3) { // PUBLISH recebido!
+          const tLen = body.readUInt16BE(0);
+          const qos = (rxBuf[0] >> 1) & 0x03;
+          const jsonOffset = 2 + tLen + (qos > 0 ? 2 : 0);
+          try {
+            const data = JSON.parse(body.slice(jsonOffset).toString('utf8'));
+            if (data && Array.isArray(data.zones)) {
+              data.zones.forEach((rz, i) => {
+                if (estadoAtual.zones[i]) Object.assign(estadoAtual.zones[i], rz);
+              });
+              if (data.quota) Object.assign(estadoAtual.quota, data.quota);
+              if (data.tank) Object.assign(estadoAtual.tank, data.tank);
+              if (data.site) Object.assign(estadoAtual.site, data.site);
+              if (data.soil) estadoAtual.soil = data.soil;
+              console.log('☁️ [Telegram Bot] Estado real da fazenda sincronizado via MQTT!');
+            }
+          } catch (e) {}
+          clearTimeout(timer);
+          finalizar();
+          return;
+        }
+      }
+    });
+
+    sock.on('error', () => { clearTimeout(timer); finalizar(); });
+  });
+}
 
 /**
  * Envia uma mensagem via API Oficial do Telegram
@@ -184,17 +276,21 @@ if (args.includes('--teste')) {
   const msgTeste = `🔔 *TESTE OPERACIONAL DO SABIÁ* 🦅\n📍 *${estadoAtual.site?.nome || 'Sítio'}*\n\nConexão com o grupo do Telegram realizada com sucesso! O robô enviará os boletins diários da roça às 06:00 e 18:00 com 100% de segurança e privacidade.`;
   enviarMensagemTelegram(msgTeste).then(() => process.exit(0));
 } else if (args.includes('--manha')) {
-  console.log('☀️ [SABIÁ] Gerando e enviando Boletim Matinal pontual...');
-  const hoje = Core.isoDate(new Date());
-  const P = Core.planejarDia(estadoAtual, [], hoje);
-  const msg = Notif.gerarResumoManha(estadoAtual, { pHoje: P }, hoje);
-  enviarMensagemTelegram(msg).then(() => process.exit(0));
+  console.log('☀️ [SABIÁ] Sincronizando estado da fazenda e gerando Boletim Matinal...');
+  sincronizarEstadoRetidoMqtt().then(() => {
+    const hoje = Core.isoDate(new Date());
+    const P = Core.planejarDia(estadoAtual, [], hoje);
+    const msg = Notif.gerarResumoManha(estadoAtual, { pHoje: P }, hoje);
+    return enviarMensagemTelegram(msg);
+  }).then(() => process.exit(0));
 } else if (args.includes('--tarde')) {
-  console.log('🌙 [SABIÁ] Gerando e enviando Fechamento do Entardecer pontual...');
-  const hoje = Core.isoDate(new Date());
-  const P = Core.planejarDia(estadoAtual, [], hoje);
-  const msg = Notif.gerarResumoTarde(estadoAtual, { pHoje: P }, hoje);
-  enviarMensagemTelegram(msg).then(() => process.exit(0));
+  console.log('🌙 [SABIÁ] Sincronizando estado da fazenda e gerando Fechamento do Entardecer...');
+  sincronizarEstadoRetidoMqtt().then(() => {
+    const hoje = Core.isoDate(new Date());
+    const P = Core.planejarDia(estadoAtual, [], hoje);
+    const msg = Notif.gerarResumoTarde(estadoAtual, { pHoje: P }, hoje);
+    return enviarMensagemTelegram(msg);
+  }).then(() => process.exit(0));
 } else {
   console.log('🤖 [SABIÁ Telegram Bot] Serviço contínuo iniciado com sucesso.');
   console.log(`⏱️ Boletim Matinal programado para as ${config.envioManhaHora}:00.`);

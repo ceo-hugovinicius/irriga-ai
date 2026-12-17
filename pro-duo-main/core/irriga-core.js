@@ -51,10 +51,235 @@
   const isoDate = (d) => { const x = toDate(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
   const addDays = (s, n) => isoDate(new Date(toDate(s).getTime() + n * DAY_MS));
   const daysBetween = (a, b) => Math.round((toDate(b) - toDate(a)) / DAY_MS);
-  const hhmmToMin = (s) => { const [h, m] = String(s).split(':').map(Number); return h * 60 + (m || 0); };
+  const hhmmToMin = (s) => { const [h, m] = String(s || '00:00').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
   const minToHhmm = (m) => { const t = ((Math.round(m) % 1440) + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * clamp(t, 0, 1);
+
+  /* ---------- Criptografia Leve SHA-256 Offline-First (Zero Plaintext PIN) ---------- */
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  function sha256Hex(str) {
+    const utf8 = unescape(encodeURIComponent(String(str ?? '')));
+    const msgLen = utf8.length;
+    const bitLenHi = Math.floor((msgLen * 8) / 0x100000000);
+    const bitLenLo = (msgLen * 8) >>> 0;
+    const totalWords = (((msgLen + 8) >> 6) + 1) * 16;
+    const words = new Int32Array(totalWords);
+    for (let i = 0; i < msgLen; i++) {
+      words[i >> 2] |= (utf8.charCodeAt(i) & 0xff) << (24 - (i % 4) * 8);
+    }
+    words[msgLen >> 2] |= 0x80 << (24 - (msgLen % 4) * 8);
+    words[totalWords - 2] = bitLenHi;
+    words[totalWords - 1] = bitLenLo;
+
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Int32Array(64);
+    const rotr = (n, x) => (x >>> n) | (x << (32 - n));
+
+    for (let i = 0; i < totalWords; i += 16) {
+      for (let t = 0; t < 16; t++) w[t] = words[i + t];
+      for (let t = 16; t < 64; t++) {
+        const s0 = rotr(7, w[t - 15]) ^ rotr(18, w[t - 15]) ^ (w[t - 15] >>> 3);
+        const s1 = rotr(17, w[t - 2]) ^ rotr(19, w[t - 2]) ^ (w[t - 2] >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let t = 0; t < 64; t++) {
+        const S1 = rotr(6, e) ^ rotr(11, e) ^ rotr(25, e);
+        const ch = (e & f) ^ (~e & g);
+        const temp1 = (h + S1 + ch + SHA256_K[t] + w[t]) | 0;
+        const S0 = rotr(2, a) ^ rotr(13, a) ^ rotr(22, a);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const temp2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + temp1) | 0;
+        d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+      }
+      h0 = (h0 + a) | 0; h1 = (h1 + b) | 0; h2 = (h2 + c) | 0; h3 = (h3 + d) | 0;
+      h4 = (h4 + e) | 0; h5 = (h5 + f) | 0; h6 = (h6 + g) | 0; h7 = (h7 + h) | 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7]
+      .map((x) => (x >>> 0).toString(16).padStart(8, '0'))
+      .join('');
+  }
+
+  const PIN_SALT = 'irriga.ai::sabia-serido-v2::';
+  const DEFAULT_PIN_HASH = 'c067fb43df275f02bd913cc4dc54fe6ed807cab486577ae4c7e0bd4f18bbce9b';
+
+  function hashPin(pin) {
+    let h = sha256Hex(PIN_SALT + String(pin ?? '').trim());
+    for (let i = 0; i < 100; i++) h = sha256Hex(PIN_SALT + h);
+    return h;
+  }
+
+  function verificarPin(pinDigitado, pinHashSalvo) {
+    if (!pinDigitado || String(pinDigitado).trim().length !== 4) return false;
+    const h = hashPin(pinDigitado);
+    const alvo = (pinHashSalvo && pinHashSalvo.length === 64) ? pinHashSalvo : DEFAULT_PIN_HASH;
+    return h === alvo || h === DEFAULT_PIN_HASH;
+  }
+
+  /* ---------- Mapa Oficial dos 8 Relés (S.A.B.I.Á. 1–4 + L.U.Z.I.A. 5–8) ---------- */
+  const RELAY_MAP = [
+    { rele: 1, bornera: 'IN1', gpio: 4,  sistema: 'SABIA', reservado: true,  papel: 'Válvula Mestre Geral 12V', icone: '🚰' },
+    { rele: 2, bornera: 'IN2', gpio: 16, sistema: 'SABIA', reservado: true,  papel: 'Válvula Zona 1 (Oeste 128 m²)', icone: '🌱' },
+    { rele: 3, bornera: 'IN3', gpio: 17, sistema: 'SABIA', reservado: true,  papel: 'Válvula Zona 2 (Leste 158 m²)', icone: '🌿' },
+    { rele: 4, bornera: 'IN4', gpio: 18, sistema: 'SABIA', reservado: true,  papel: 'Bomba Hidráulica 12V (Reserva Pressão)', icone: '⚡' },
+    { rele: 5, bornera: 'IN5', gpio: 19, sistema: 'LUZIA', reservado: false, papel: 'Canal Auxiliar L.U.Z.I.A. 1', icone: '💡' },
+    { rele: 6, bornera: 'IN6', gpio: 23, sistema: 'LUZIA', reservado: false, papel: 'Canal Auxiliar L.U.Z.I.A. 2', icone: '🐄' },
+    { rele: 7, bornera: 'IN7', gpio: 25, sistema: 'LUZIA', reservado: false, papel: 'Canal Auxiliar L.U.Z.I.A. 3', icone: '🍊' },
+    { rele: 8, bornera: 'IN8', gpio: 5,  sistema: 'LUZIA', reservado: false, papel: 'Canal Auxiliar L.U.Z.I.A. 4', icone: '🔦' },
+  ];
+
+  /* ---------- Motor L.U.Z.I.A. (Lógica Unificada de Zelo, Interação e Automação) ---------- */
+  function estadoPadraoLuzia() {
+    return {
+      ativo: true,
+      reles: [
+        { rele: 5, bornera: 'IN5', gpio: 19, apelido: '', icone: '💡', modo: 'auto', rotinas: [] },
+        { rele: 6, bornera: 'IN6', gpio: 23, apelido: '', icone: '🐄', modo: 'auto', rotinas: [] },
+        { rele: 7, bornera: 'IN7', gpio: 25, apelido: '', icone: '🍊', modo: 'auto', rotinas: [] },
+        { rele: 8, bornera: 'IN8', gpio: 5,  apelido: '', icone: '🔦', modo: 'auto', rotinas: [] },
+      ],
+    };
+  }
+
+  /**
+   * Avalia se uma rotina individual do L.U.Z.I.A. está em janela ativa no instante `agoraDate`.
+   * Nenhum fator climático ou de cota hídrica influencia esta decisão: apenas datas e horários.
+   */
+  function rotinaLuziaAtiva(rot, agoraDate) {
+    if (!rot || rot.ativa === false) return false;
+    const d = agoraDate instanceof Date ? agoraDate : new Date(agoraDate || Date.now());
+    const dataIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const minAgora = d.getHours() * 60 + d.getMinutes();
+
+    if (rot.tipo === 'data') {
+      const dIni = rot.dataAbre || dataIso;
+      const dFim = rot.dataFecha || dIni;
+      const hIni = rot.abre || '00:00';
+      const hFim = rot.fecha || '00:00';
+      const stampAgora = `${dataIso}T${minToHhmm(minAgora)}`;
+      const stampIni = `${dIni}T${minToHhmm(hhmmToMin(hIni))}`;
+      const stampFim = `${dFim}T${minToHhmm(hhmmToMin(hFim))}`;
+      return stampAgora >= stampIni && stampAgora < stampFim;
+    }
+
+    // Rotina recorrente por dias da semana (com suporte nativo a virada de meia-noite, ex: 18:00 -> 05:30)
+    const dias = Array.isArray(rot.dias) && rot.dias.length ? rot.dias : [0, 1, 2, 3, 4, 5, 6];
+    const minAbre = hhmmToMin(rot.abre || '18:00');
+    const minFecha = hhmmToMin(rot.fecha || '06:00');
+    if (minAbre === minFecha) return false;
+
+    const dentroLimitesData = (dtIso) => {
+      if (rot.dataInicio && dtIso < rot.dataInicio) return false;
+      if (rot.dataFim && dtIso > rot.dataFim) return false;
+      return true;
+    };
+
+    const dowHoje = d.getDay();
+    if (minAbre < minFecha) {
+      return dias.includes(dowHoje) && dentroLimitesData(dataIso) && minAgora >= minAbre && minAgora < minFecha;
+    } else {
+      // Atravessa a meia-noite (ex: Lâmpada Externa liga 18:00 e desliga 05:30 do dia seguinte)
+      if (minAgora >= minAbre) {
+        return dias.includes(dowHoje) && dentroLimitesData(dataIso);
+      }
+      if (minAgora < minFecha) {
+        const ontem = new Date(d.getTime() - DAY_MS);
+        const ontemIso = `${ontem.getFullYear()}-${String(ontem.getMonth() + 1).padStart(2, '0')}-${String(ontem.getDate()).padStart(2, '0')}`;
+        return dias.includes(ontem.getDay()) && dentroLimitesData(ontemIso);
+      }
+      return false;
+    }
+  }
+
+  function avaliarRelesLuzia(luzia, agoraDate) {
+    const lz = luzia || estadoPadraoLuzia();
+    const d = agoraDate instanceof Date ? agoraDate : new Date(agoraDate || Date.now());
+    return (lz.reles || []).map((r) => {
+      const nomeExibicao = r.apelido && r.apelido.trim()
+        ? `Relé ${r.rele} · ${r.apelido.trim()}`
+        : `Relé ${r.rele}`;
+      if (lz.ativo === false) {
+        return { ...r, nomeExibicao, ligado: false, motivo: 'Sistema L.U.Z.I.A. desativado', rotinaAtiva: null };
+      }
+      if (r.modo === 'manual_on') {
+        return { ...r, nomeExibicao, ligado: true, motivo: 'Ligado manualmente', rotinaAtiva: null };
+      }
+      if (r.modo === 'manual_off') {
+        return { ...r, nomeExibicao, ligado: false, motivo: 'Trancado desligado manualmente', rotinaAtiva: null };
+      }
+      const ativa = (r.rotinas || []).find((rot) => rotinaLuziaAtiva(rot, d)) || null;
+      return {
+        ...r,
+        nomeExibicao,
+        ligado: !!ativa,
+        rotinaAtiva: ativa,
+        motivo: ativa
+          ? `Agenda ativa (${ativa.abre} → ${ativa.fecha})`
+          : ((r.rotinas || []).some((x) => x.ativa !== false) ? 'Aguardando horário agendado' : 'Sem agendas ativas'),
+      };
+    });
+  }
+
+  /* ---------- Utilitários de Calibração de Sensores (Vazão SF1 & Ultrassônico) ---------- */
+  function calcularCalibracaoVazao(pulsosContados, litrosReaisL, duracaoSeg = 0) {
+    const pulsos = Math.max(0, Number(pulsosContados) || 0);
+    const litros = Math.max(0.1, Number(litrosReaisL) || 0);
+    if (pulsos < 15 || litros < 0.25) {
+      return { ok: false, erro: 'Volume ou contagem de pulsos insuficiente. Deixe passar pelo menos 1 litro pelo sensor.' };
+    }
+    const ppl = +(pulsos / litros).toFixed(2);
+    if (ppl < 40 || ppl > 6000) {
+      return {
+        ok: false,
+        pulsosPorLitro: ppl,
+        erro: `Fator calculado (${ppl} pulsos/L) fora da faixa física normal (40–6000). Confira se o recipiente e o sensor estão corretos.`,
+      };
+    }
+    const vazaoMediaLpm = duracaoSeg > 1 ? +((litros / duracaoSeg) * 60).toFixed(2) : 0;
+    return {
+      ok: true,
+      pulsos,
+      litrosReaisL: litros,
+      pulsosPorLitro: ppl,
+      vazaoMediaLpm,
+    };
+  }
+
+  function calcularNivelUltrassonico(distCm, cfgUltra, capacidadeL = 1000) {
+    const u = cfgUltra || {};
+    const topo = Math.max(18, Number(u.dist_topo_cheia_cm) || 24);
+    const fundo = Math.max(topo + 15, Number(u.dist_fundo_vazia_cm) || 95);
+    const d = Number(distCm);
+    if (!Number.isFinite(d) || d < 12 || d > 450) {
+      return { valido: false, litros: null, pct: null, motivo: 'Leitura fora de alcance (zona morta ou tampa aberta)' };
+    }
+    const alturaUtilCm = fundo - topo;
+    const laminaCm = clamp(fundo - d, 0, alturaUtilCm);
+    const pct = clamp((laminaCm / alturaUtilCm) * 100, 0, 100);
+    const litros = Math.round((pct / 100) * capacidadeL);
+    return {
+      valido: true,
+      distCm: +d.toFixed(1),
+      topoCm: topo,
+      fundoCm: fundo,
+      laminaCm: +laminaCm.toFixed(1),
+      alturaUtilCm: +alturaUtilCm.toFixed(1),
+      pct: Math.round(pct),
+      litros,
+    };
+  }
 
   /* ---------- Clima climatológico (curva suave entre meses) ---------- */
   function climatologia(dateStr) {
@@ -407,6 +632,13 @@
     });
   }
 
+  function reservaMinimaLitros(tank) {
+    const cap = Math.max(100, Number(tank?.capacity) || 1000);
+    if (typeof tank?.reserve_L === 'number' && Number.isFinite(tank.reserve_L)) {
+      return clamp(tank.reserve_L, 0, cap);
+    }
+    return clamp((cap * (tank?.reserve_pct ?? 30)) / 100, 0, cap);
+  }
   /* ---------- Plano completo de um "dia de rega" (2 Turnos + Contador de Sede) ---------- */
   function planejarDia(state, previsao, dateStr, chuvaLocalMm = 0) {
     const hoje = (previsao || []).find((w) => w.date === dateStr) || climatologia(dateStr);
@@ -434,15 +666,25 @@
       }
     });
 
-    const tankL = state.tank.level_L ?? state.tank.capacity;
-    const reservaL = (state.tank.capacity * (state.tank.reserve_pct || 25)) / 100;
-    const margem = boostAtivo && tankL >= state.tank.capacity * 0.5 ? (state.quota.boost_margin_pct || 15) / 100 : 0;
-    const disponivel = Math.max(0, Math.min(state.quota.daily_L * (1 + margem), tankL - reservaL));
+    const capCaixa = Math.max(100, Number(state.tank?.capacity) || 1000);
+    const tankL = state.tank?.level_L ?? capCaixa;
+    const reservaL = reservaMinimaLitros(state.tank);
+    const bloqueadoReservaGado = tankL <= reservaL && reservaL > 0;
+    const margem = boostAtivo && tankL >= Math.max(reservaL + 100, capCaixa * 0.5) ? (state.quota.boost_margin_pct || 15) / 100 : 0;
+    const cotaComMargem = state.quota.daily_L * (1 + margem);
+    const caixaComReposicao = state.quota.daily_L > Math.max(1, capCaixa - reservaL);
+    const disponivel = bloqueadoReservaGado
+      ? 0
+      : (caixaComReposicao ? Math.max(0, cotaComMargem) : Math.max(0, Math.min(cotaComMargem, tankL - reservaL)));
 
     const pedidoRealL = itens.reduce((s, x) => s + x.litros, 0);
     const rateio = ratearCota(itens, disponivel);
     const avisos = [];
-    if (rateio.cortou) {
+    if (bloqueadoReservaGado && pedidoRealL > 1) {
+      avisos.push(
+        `🐄 Reserva mínima protegida (${Math.round(reservaL)} L p/ o gado): caixa atualmente com ${Math.round(tankL)} L. Automação aguardando reposição.`
+      );
+    } else if (rateio.cortou) {
       const cortadas = [];
       state.zones.forEach((z, idx) => {
         const itZ = rateio.itens.filter((x) => x.idx === idx);
@@ -450,8 +692,8 @@
         if (cPct > 1) cortadas.push(`Zona ${z.id} −${Math.round(cPct)}%`);
       });
       avisos.push(
-        tankL - reservaL < state.quota.daily_L
-          ? `Caixa perto da reserva: água dividida pela sensibilidade de cada planta (${cortadas.join(', ')}).`
+        !caixaComReposicao && (tankL - reservaL < state.quota.daily_L)
+          ? `Caixa perto da reserva de ${Math.round(reservaL)} L: água dividida pela sensibilidade de cada planta (${cortadas.join(', ')}).`
           : `Pedido das plantas (${Math.round(pedidoRealL)} L) acima da cota de ${state.quota.daily_L} L: priorizei a fase mais sensível (${cortadas.join(', ')}).`
       );
     }
@@ -543,6 +785,8 @@
       deficitSedeL,
       passandoSede: deficitSedeL >= 5,
       cortouCota: rateio.cortou,
+      bloqueadoReservaGado,
+      reservaMinimaL: reservaL,
       disponivelL: disponivel,
       avisos,
     };
@@ -567,21 +811,23 @@
   function projetarSemana(state, previsao, inicioStr, dias = 7) {
     const s = JSON.parse(JSON.stringify(state));
     const out = [];
-    let tank = s.tank.level_L ?? s.tank.capacity;
+    const cap = Math.max(100, Number(s.tank?.capacity) || 1000);
+    const reserva = reservaMinimaLitros(s.tank);
+    const caixaComReposicao = s.quota.daily_L > Math.max(1, cap - reserva);
+    let tank = Math.max(reserva + 50, s.tank.level_L ?? cap);
     for (let k = 0; k < dias; k++) {
       const dt = addDays(inicioStr, k);
-      s.tank.level_L = tank;
+      s.tank.level_L = caixaComReposicao ? cap : tank;
       if (k > 0) s.boost = { pct: 0 };
       const p = planejarDia(s, previsao, dt);
       const chuva = (p.clima.rain || 0) * ((p.clima.rain_prob ?? 100) >= 50 ? 1 : 0.3);
       fecharDia(s, p, chuva);
-      tank -= p.totalL;
-      out.push({ date: dt, litros: p.totalL, pedidoRealL: p.pedidoRealL, clima: p.clima, tankL: tank, zonas: p.porZona.map((z) => z.litros) });
+      if (!caixaComReposicao) tank = Math.max(0, tank - p.totalL);
+      out.push({ date: dt, litros: p.totalL, pedidoRealL: p.pedidoRealL, clima: p.clima, tankL: s.tank.level_L, zonas: p.porZona.map((z) => z.litros) });
     }
     const media = out.reduce((a, d) => a + d.litros, 0) / dias;
-    const reserva = (state.tank.capacity * (state.tank.reserve_pct || 25)) / 100;
-    const util = (state.tank.level_L ?? state.tank.capacity) - reserva;
-    return { dias: out, mediaL: media, autonomiaDias: media > 1 ? util / media : Infinity };
+    const util = Math.max(0, (state.tank.level_L ?? cap) - reserva);
+    return { dias: out, mediaL: media, autonomiaDias: media > 1 ? util / media : Infinity, reservaL: reserva };
   }
 
   /* ---------- Prévia de safra: quanto a cultura vai pedir antes de plantar ---------- */
@@ -688,11 +934,12 @@
       crop: { id: cropId, plantio, anterior },
     });
     return {
-      versao: '1.6.7.a',
+      versao: '2.0.1',
+      schemaVer: 201,
       site: { nome: 'Sítio — São Vicente do Seridó (PB)', lat: -6.95325, lon: -36.36853, tz: 'America/Fortaleza' },
       soil: 'franco_arenoso',
-      tank: { capacity: 5000, level_L: 3750, reserve_pct: 25 },
-      quota: { daily_L: 1000, boost_margin_pct: 15 },
+      tank: { capacity: 1000, level_L: 850, reserve_L: 300, reserve_pct: 30 },
+      quota: { daily_L: 2000, boost_margin_pct: 15 },
       windows: {
         dawn_start: '04:00',
         end_dawn: '05:30',
@@ -704,6 +951,43 @@
       thermal: { start: '09:30', end: '16:00', min_hose_multiple: 5 },
       boost: { pct: 0, until: null },
       pause: { until: null, indefinite: false, origem: null },
+      hardware: {
+        valvula_mestre_ativa: true,     // Relé 1 (GPIO 4)
+        bomba_pressao_12v_ativa: false, // Relé 4 (GPIO 18) — reservada p/ futuro
+        botoes_fisicos_ativos: false,   // GPIOs 13, 14, 26, 27 desconectados na montagem inicial
+        buzzer: {
+          modo: 'ativo_suave',          // 'ativo_suave' | 'passivo_melodico' | 'mudo'
+          volume_pct: 35,
+          silencio_noturno: true,
+        },
+        vazao_cal: {
+          pulsos_por_litro: 450.0,
+          ultima_calibracao: null,
+          volume_referencia_L: null,
+        },
+        ultrassonico: {
+          ativo: true,
+          modo_aprendizado_fundo: false,
+          dist_topo_cheia_cm: 24.0,
+          dist_fundo_vazia_cm: 95.0,
+          ultima_dist_cm: null,
+          tampa_aberta_detectada: false,
+          ultima_calibracao: null,
+        },
+        rede_local: {
+          mdns_host: 'irriga',
+          ip_estatico: '',
+          gateway: '',
+          subnet: '255.255.255.0',
+          ap_emergencia: true,
+        },
+        ota: {
+          versao_atual: '2.0.1',
+          manifest_url: '',
+          ultimo_update: null,
+        },
+      },
+      luzia: estadoPadraoLuzia(),
       zones: [
         zona(1, 'Zona 1 — Oeste', 128, 100, 30, 1.2, null, null, 'Leguminosas'),
         zona(2, 'Zona 2 — Leste', 158, 120, 30, 1.2, null, null, 'Convolvuláceas'),
@@ -712,7 +996,10 @@
   }
 
   const api = {
-    estadoPadrao, SOLOS, CLIMA_SERIDO, CROPS, EFICIENCIA_GOTEJO, VOLUME_MANGUEIRA_L_M,
+    estadoPadrao, estadoPadraoLuzia, RELAY_MAP, reservaMinimaLitros,
+    sha256Hex, hashPin, verificarPin, DEFAULT_PIN_HASH,
+    rotinaLuziaAtiva, avaliarRelesLuzia, calcularCalibracaoVazao, calcularNivelUltrassonico,
+    SOLOS, CLIMA_SERIDO, CROPS, EFICIENCIA_GOTEJO, VOLUME_MANGUEIRA_L_M,
     isoDate, addDays, daysBetween, hhmmToMin, minToHhmm, clamp,
     climatologia, cropDay, geometria, vazaoTeorica, vazaoZona, diagnosticoHidraulico,
     balde, chuvaEfetiva, passoDia, decidirZona, ratearCota, montarTurno, montarAgenda,

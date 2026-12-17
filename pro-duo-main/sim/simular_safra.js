@@ -68,7 +68,8 @@ function argonLitros(zone, cd, w, ontemChuva, prev) {
 /* ---------- 4. Execução ---------- */
 function rodar(politica) {
   const plano = C.estadoPadrao();
-  plano.tank.level_L = 1e9; // a caixa é reabastecida; a cota de 1.000 L/dia é o limite
+  plano.tank = { capacity: 5000, level_L: 1e9, reserve_L: 0, reserve_pct: 0 };
+  plano.quota.daily_L = 1000; // cenário histórico fixo do benchmark de 260 dias
   const verdade = plano.zones.map(() => ({ Dr: 0, cultura: null }));
   const m = { litros: 0, perdaL: 0, diasEstresse: 0, porDia: [], ciclos: [], botaoChoveu: 0 };
   const acum = plano.zones.map(() => null);

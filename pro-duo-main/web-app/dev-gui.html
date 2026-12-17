@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SABIÁ · Bancada de Engenharia (Dev-GUI v1.6.7.a)</title>
+  <title>S.A.B.I.Á. + L.U.Z.I.A. · Bancada de Engenharia (Dev-GUI v2.0.0)</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
@@ -35,8 +35,8 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>🛠️ SABIÁ · Bancada Dev-GUI (v1.6.7.a)</h1>
-        <div style="color:var(--mute);font-size:13px">Sincronizada em tempo real com <code>index.html</code> via <code>localStorage</code> · Motor 2 Turnos + Fita por Metro</div>
+        <h1>🛠️ S.A.B.I.Á. + L.U.Z.I.A. · Bancada Dev-GUI (v2.0.0)</h1>
+        <div style="color:var(--mute);font-size:13px">Sincronizada em tempo real com <code>index.html</code> · Console Presencial, Ultrassônico, Buzzer Suave e 8 Relés</div>
       </div>
       <div style="display:flex;gap:8px">
         <a class="btn green" href="./index.html">👤 Abrir App Usuário Final</a>
@@ -125,7 +125,7 @@
           { zona: 2, litros: 30 * v1, minutos: 30, ts: agora + 31 * 60000, te: agora + 61 * 60000, manual: true },
         ],
       };
-      S.tank.level_L = Math.max(0, (S.tank.level_L || 3750) - addL);
+      S.tank.level_L = Math.max(0, (S.tank.level_L || 850) - addL);
       if (!Array.isArray(S.auditoria)) S.auditoria = [];
       S.auditoria.unshift({
         id: 'ev_' + Date.now(),
@@ -153,10 +153,10 @@
         w.tmax = 29.0; // Clima ameno (< 30,5°C)
         w.rain = 4;
         w.rain_prob = 65; // Chance de chuva >= 50%
-        S.quota.daily_L = 1000;
+        S.quota.daily_L = 2000;
       } else if (nome === 'filtro_sujo') {
         S.filtro = { pct: 68 };
-        S.tank.level_L = 1750;
+        S.tank.level_L = 320;
       } else if (nome === 'dia_chuvoso') {
         w.tmax = 28.0;
         w.wind = 12;
@@ -180,21 +180,20 @@
       let oledLines = [];
       if (oledPage === 0) {
         oledLines = [
-          `IRRIGA.AI v1.6.7.a    [P1]`,
+          `CONSOLE S.A.B.I.A. v2.0.0 [T1]`,
           `Status: ${S.pause?.indefinite || (S.pause?.until && Date.parse(S.pause.until) > Date.now()) ? 'PAUSADO' : '2 TURNOS (04h/16h)'}`,
-          `Pedido Real: ${Math.round(p.pedidoRealL)} L`,
-          `Liberado/Cota: ${Math.round(p.totalL)} / ${S.quota.daily_L} L`,
-          `Sede: ${p.passandoSede ? 'FALTAM ' + Math.round(p.deficitSedeL) + ' L!' : '0 L (100% OK)'}`,
-          `Caixa: ${Math.round(S.tank.level_L)}L | Filtro:${Math.round(S.filtro?.pct ?? 100)}%`
+          `Pedido: ${Math.round(p.pedidoRealL)}L | Cota: ${Math.round(p.totalL)}/${S.quota.daily_L}L`,
+          `Caixa: ${Math.round(S.tank.level_L)}L | Ultra: ${S.hardware?.ultrassonico?.modo_aprendizado_fundo ? 'CAL.FUNDO ON' : 'TRAVADO'}`,
+          `Vazao SF1: ${(S.hardware?.vazao_cal?.pulsos_por_litro || 450).toFixed(1)} p/L | Filtro:${Math.round(S.filtro?.pct ?? 100)}%`,
+          `Botoes Quadro: ${S.hardware?.botoes_fisicos_ativos ? 'ATIVOS' : 'ISOLADOS'} | Buzzer: ${S.hardware?.buzzer?.modo || 'ativo_suave'}`
         ];
       } else {
+        const lz = C.avaliarRelesLuzia(S.luzia, new Date());
         oledLines = [
-          `FITA & 2 TURNOS        [P2]`,
-          `Z1 (${g0.metros}m): ${Math.round(p.porZona[0].vazaoLph)} L/h`,
-          ` -> M:${Math.round(p.porZona[0].litrosManha)}L | T:${Math.round(p.porZona[0].litrosTarde)}L`,
-          `Z2 (${g1.metros}m): ${Math.round(p.porZona[1].vazaoLph)} L/h`,
-          ` -> M:${Math.round(p.porZona[1].litrosManha)}L | T:${Math.round(p.porZona[1].litrosTarde)}L`,
-          `Restricao Z2: ${p.porZona[1].restricaoInfo ? '-' + p.porZona[1].restricaoInfo.cortePct + '%' : 'Normal'}`
+          `RELES 1-8 & L.U.Z.I.A.    [T2]`,
+          `SABIA R1(Mestre) R2(Z1:${g0.metros}m) R3(Z2:${g1.metros}m)`,
+          `SABIA R4(Bomba 12V): ${S.hardware?.bomba_pressao_12v_ativa ? 'ATIVA' : 'RESERVADA'}`,
+          ...lz.slice(0, 3).map((r) => `LUZIA R${r.rele}(${r.apelido || 'Livre'}): ${r.ligado ? 'ON' : 'OFF'} [${r.modo}]`),
         ];
       }
 
@@ -220,10 +219,10 @@
         </div>
 
         <div class="card">
-          <h2>📏 Metragem de Fita, Cota Diária e Caixa 5.000 L</h2>
+          <h2>📏 Metragem de Fita, Cota Diária e Caixa (${S.tank.capacity || 1000} L)</h2>
           <div class="field">
             <label><span>Cota Diária Máxima</span><b>${S.quota.daily_L} L/dia (Pedido: ${Math.round(p.pedidoRealL)} L)</b></label>
-            <input type="range" min="250" max="2000" step="50" value="${S.quota.daily_L}" oninput="S.quota.daily_L=Number(this.value);salvarERender()" />
+            <input type="range" min="250" max="4000" step="50" value="${S.quota.daily_L}" oninput="S.quota.daily_L=Number(this.value);salvarERender()" />
           </div>
           <div class="field">
             <label><span>Fita Zona 1 (${g0.espacamentoCm}cm · ${g0.vazaoFuroLph} L/h)</span><b>${g0.metros} m → ${Math.round(g0.vazaoLph)} L/h</b></label>
@@ -234,14 +233,14 @@
             <input type="range" min="40" max="300" step="10" value="${g1.metros}" oninput="S.zones[1].tape_meters=Number(this.value);S.zones[1].flow_cal_lpm=0;salvarERender()" />
           </div>
           <div class="field">
-            <label><span>Nível da Caixa 5.000 L</span><b>${Math.round(S.tank.level_L)} L (${Math.round(100 * S.tank.level_L / S.tank.capacity)}%)</b></label>
-            <input type="range" min="500" max="5000" step="100" value="${S.tank.level_L}" oninput="S.tank.level_L=Number(this.value);salvarERender()" />
+            <label><span>Nível da Caixa (${S.tank.capacity || 1000} L · Reserva Gado ${C.reservaMinimaLitros(S.tank)} L)</span><b>${Math.round(S.tank.level_L)} L (${Math.round(100 * S.tank.level_L / (S.tank.capacity || 1000))}%)</b></label>
+            <input type="range" min="50" max="${S.tank.capacity || 1000}" step="25" value="${S.tank.level_L}" oninput="S.tank.level_L=Number(this.value);salvarERender()" />
           </div>
         </div>
 
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-            <h2 style="margin:0">🖥️ Visor OLED 0.96" SSD1306 + Botões Físicos</h2>
+            <h2 style="margin:0">🖥️ Console Presencial (Ex-OLED) + Simulador Sonoro</h2>
             <button class="btn" style="padding:4px 8px;font-size:12px" onclick="oledPage=(oledPage+1)%2;renderDev()">Tela ${oledPage + 1}/2</button>
           </div>
           <div class="oled">
@@ -249,13 +248,39 @@
             ${oledLines.slice(1).map((l) => `<div>${l}</div>`).join('')}
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
-            <button class="btn" onclick="S.pause={until:new Date(Date.now()+7200e3).toISOString(),indefinite:false,origem:'fisico'};salvarERender()">B1 (GPIO 13): ⏯️ Pausa 2h</button>
-            <button class="btn blue" onclick="apertarBotaoB2Flex()">B2 (GPIO 14): 🔥 +1h Flex (30m+30m)</button>
-            <button class="btn" onclick="S.boost={pct:25,until:new Date(Date.now()+86400e3).toISOString()};salvarERender()">B3 (GPIO 26): 🌧️ +25% 24h</button>
-            <button class="btn" onclick="if(!S.chuvaLocal)S.chuvaLocal={};S.chuvaLocal[C.isoDate(new Date())]=15;salvarERender()">B4 (GPIO 27): ☔ Choveu 15mm</button>
+            <button class="btn green" onclick="simularSomBuzzerWeb('suave')">🐦 Ouvir Novo "Canto Sabiá" (Suave)</button>
+            <button class="btn amber" onclick="simularSomBuzzerWeb('antigo')">📢 Ouvir Bipe Antigo (2400Hz Duro)</button>
+            <button class="btn" onclick="S.pause={until:new Date(Date.now()+7200e3).toISOString(),indefinite:false,origem:'fisico'};salvarERender()">⏯️ Simular Pausa 2h</button>
+            <button class="btn blue" onclick="apertarBotaoB2Flex()">🔥 Simular +1h Flex</button>
           </div>
         </div>
       `;
+    }
+
+    function simularSomBuzzerWeb(modo) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const pulse = (t0, dur, freq, gainPeak) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = modo === 'antigo' ? 'square' : 'triangle';
+        osc.frequency.value = freq;
+        g.gain.setValueAtTime(0.001, t0);
+        g.gain.linearRampToValueAtTime(gainPeak, t0 + 0.004);
+        g.gain.linearRampToValueAtTime(0.001, t0 + dur);
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(t0); osc.stop(t0 + dur + 0.005);
+      };
+      const now = ctx.currentTime + 0.02;
+      if (modo === 'antigo') {
+        pulse(now, 0.22, 2400, 0.28);
+      } else {
+        // Simula o Buzzer Ativo 5V (~2300 Hz interno) domado pelo envelope PWM 24 kHz e micro-chirps curtos!
+        pulse(now, 0.016, 2250, 0.06);
+        pulse(now + 0.062, 0.020, 2250, 0.08);
+        pulse(now + 0.130, 0.032, 2250, 0.10);
+      }
     }
     renderDev();
   </script>

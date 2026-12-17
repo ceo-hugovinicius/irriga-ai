@@ -1,7 +1,7 @@
 /* ============================================================================
- * Irriga.ai Pro-Duo · v1.6.7.a (SABIÁ) — Service Worker Offline-First (PWA)
+ * Irriga.ai Pro-Duo · v2.0.0 (S.A.B.I.Á. + L.U.Z.I.A.) — Service Worker (PWA)
  * ========================================================================== */
-const CACHE_NAME = 'irriga-pro-duo-v1.6.7a-pin-fix-v1';
+const CACHE_NAME = 'irriga-pro-duo-v2.0.1-sabia-luzia';
 const CORE_ASSETS = [
   './',
   './index.html',

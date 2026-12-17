@@ -1,54 +1,35 @@
-# 🌱 Irriga.ai Pro-Duo · `v1.6.7.a (SABIÁ)`
+# 🌱 Irriga.ai Pro-Duo · `v2.0.0 (S.A.B.I.Á. + L.U.Z.I.A.)`
 
-> **SABIÁ:** Sistema Autônomo de Balanço hídrico e Irrigação Assistida  
-> **Hardware de Campo:** Microcontrolador autônomo (ESP32-WROOM-32D / Bancada Wokwi)  
-> **Localização:** Sítio em São Vicente do Seridó – PB  
-
-O ecossistema **Irriga.ai Pro-Duo (v1.6.7.a)** é a solução definitiva de automação agronômica para o Semiárido. Toda a inteligência agronômica de balanço hídrico FAO-56 opera unificada em 2 turnos diários no motor autônomo **SABIÁ**, com sincronização em tempo real multi-telas via nuvem MQTT (HiveMQ) e WebApp PWA Offline-First.
-
----
-
-## 🦅 Identidade SABIÁ
-
-O microcontrolador de campo deixa de ser tratado como mero componente de bancada e passa a ser reconhecido na interface e em campo como **SABIÁ** (*Sistema Autônomo de Balanço hídrico e Irrigação Assistida*):
-
-- **Pílula Interativa no Cabeçalho:** `SABIÁ Online` (verde) ou `SABIÁ Offline` (âmbar). Ao clicar, abre o modal educativo que detalha o que é o servidor autônomo SABIÁ, o que ele faz pelo agricultor e o diagnóstico com telemetria em tempo real.
-- **Display OLED 128x64:** Exibe `IRRIGA.AI v1.6.7.a` e logs seriais identificados como `[SABIÁ]`.
-- **Telemetria e LWT:** Avisos no broker HiveMQ identificando `SABIÁ OFFLINE` e `v: "1.6.7.a"`.
-- **Fila e Overrides Inteligentes:** Mensagens claras na interface informando quando a fila está aguardando o SABIÁ conectar para liberar a água.
+> **S.A.B.I.Á.:** Sistema Autônomo de Balanço hídrico e Irrigação Assistida *(Relés 1 a 4 — Irrigação + Reserva Bomba 12V)*  
+> **L.U.Z.I.A.:** Lógica Unificada de Zelo, Interação e Automação *(Relés 5 a 8 — Iluminação, Cocho e Rotinas por Data/Hora)*  
+> **Hardware Real de Campo:** `ESP32-WROOM-32D / 32U` · `Sensor Hall SF1` · `Ultrassônico à Prova d'Água` · `Buzzer Ativo 5V PWM`  
+> **Localização:** São Vicente do Seridó – PB
 
 ---
 
-## ✨ Principais Funcionalidades da v1.6.7.a
+## ✨ Destaques da Versão de Deploy Real (`v2.0.0`)
 
-1. **🔄 Sincronização em Tempo Real Multi-Dispositivos:**
-   - Celular, computador e tablet refletem alterações de configuração (reforço climático, palhada, cota, solo, overrides) instantaneamente via MQTT sem necessidade de recarregar a página.
-
-2. **🔒 Segurança & Blindagem de PIN Anti-Griefing:**
-   - Proteção estrita do modal de Ajustes quando o painel estiver bloqueado.
-   - Máscara visual de senha com alternância de visibilidade (`👁️`).
-   - Proteção contra ataques de força bruta: bloqueio temporal de 1 minuto após 3 erros consecutivos e 5 minutos após 5 erros, persistido em `localStorage`.
-   - Higienização de dados: o PIN nunca trafega no broker MQTT público.
-
-3. **🌾 Alerta de Choque de Cota no Plantio:**
-   - Detecta no ato da troca de cultura se a demanda da nova planta somada às outras zonas ativas ultrapassará a cota diária do sítio.
-   - Botão direto `[📅 Usar Data Recomendada]` para agendar a semeadura/transplante em data segura com 1 clique.
-
-4. **⏱️ Telemetria Hardware-First:**
-   - A contagem regressiva e os volumes restantes exibidos na interface derivam diretamente do fluxo medido pelo sensor do SABIÁ (`active_rem_L`).
-   - Alerta em tempo real de `⚠️ Fluxo Interrompido / Tubulação Seca` se a válvula estiver aberta sem fluxo detectado.
-
-5. **🌅🌇 2 Turnos Diários (04h e 16h):**
-   - Rega focada nos horários mais frescos do dia para maximizar o aproveitamento hídrico e facilitar a reposição da caixa d'água de 5.000 L pelo poço artesiano.
-
-6. **💧 Override Manual +1h Flex:**
-   - Botão físico B2 ou comando pelo app permite acionar 1 hora de rega flexível (30 min Z1 + 30 min Z2) com conversão direta `Horas ⇄ Litros`.
+1. **🖥️ Console Presencial Inferior + Tag NFC Offline (Sem Tela OLED Física):**
+   - Toda a leitura presencial migrou para o **Console Inferior** na interface web e para o **Servidor Local Embarcado na Flash do ESP32** (`http://<IP-Fixo>/`, `http://irriga.local/` e fallback `http://192.168.4.1/`), abrindo instantaneamente via Tag NFC mesmo sem internet.
+2. **✨ Sistema L.U.Z.I.A. (Relés 5 a 8 no Rodapé):**
+   - Apelidos personalizados (`Lâmpada Externa`, `Cocho do Gado`, `Laranjeiras`, `Pés de Capim`), identificação explícita do borne (`Relé 5 · IN5 · GPIO 19`), agendas recorrentes (com virada de meia-noite) e datas específicas — rodando de forma 100% autônoma no ESP32 e sem consumir um único litro da cota de irrigação.
+   - `Relé 4 (IN4 · GPIO 18)` reservado para futura **Bomba Hidráulica Pressurizadora 12V** com partida/parada suave anti-golpe de aríete.
+3. **🎯 Assistentes Guiados de Calibração (Zero Cálculos Manuais):**
+   - **Vazão `SF1` (Tê Manual + Balde/Garrafa):** Contagem automática de pulsos e tempo pelo próprio ESP32 sem precisar de cronômetro.
+   - **Ultrassônico da Caixa `5.000 L`:** Modo **Aprendizado Passivo do Fundo** (liga/desliga) com trava de segurança e **Filtro Anti-Tampa Aberta**.
+4. **🐦 Avisos Sonoros Suaves ("Canto do Sabiá" em PWM 24 kHz):**
+   - Modulação PWM de alta frequência com envelope suave para **Buzzer Ativo 5V**, eliminando bipes estridentes e respeitando **Silêncio Noturno automático (`21:00–06:00`)**.
+5. **🚀 Atualização Over-The-Air (OTA Remota de Outra Cidade & Local):**
+   - Particionamento Dual-OTA anti-brick (`min_spiffs.csv`), pipeline GitHub Actions geradora de `firmware.bin`, download HTTPS remoto autenticado por hash SHA-256 e upload local `.bin`.
+6. **🛡️ Blindagem Criptográfica & Isolamento Estrito da Cota:**
+   - Zero senhas ou tokens em texto claro no código, `localStorage` ou MQTT público (PIN em SHA-256 com salt + cofre local para Telegram).
+   - A cota diária só contabiliza litros medidos enquanto as válvulas próprias do S.A.B.I.Á. (`Zona 1` ou `Zona 2`) estão abertas, ignorando registros manuais em PVC e relés do L.U.Z.I.A.
 
 ---
 
-## 🚀 Como Executar
+## 📖 Documentação Essencial
 
-- **Web-App PWA:** Abra [`web-app/index.html`](./web-app/index.html) no navegador ou acesse o site público.
-- **Bancada de Engenharia (Dev-GUI):** Abra [`web-app/dev-gui.html`](./web-app/dev-gui.html).
-- **Simulador de Safra de 260 Dias:** `node sim/simular_safra.js`.
-- **Firmware do SABIÁ:** [`firmware/src/main.cpp`](./firmware/src/main.cpp).
+- **[`docs/GUIA_MONTAGEM_NFC_OTA_CALIBRACAO.md`](./docs/GUIA_MONTAGEM_NFC_OTA_CALIBRACAO.md):** Guia passo a passo de montagem elétrica, divisores resistivos, Tag NFC, calibração e OTA.
+- **[`docs/GUIA_DIODO_FLYBACK_E_RELES.pdf`](./docs/GUIA_DIODO_FLYBACK_E_RELES.pdf):** Guia ilustrado de instalação dos diodos `1N4007` e isolamento óptico `JD-VCC`.
+- **[`docs/ESPEC_MOTOR.md`](./docs/ESPEC_MOTOR.md):** Fórmulas FAO-56 e especificação matemática do motor agronômico.
+- **[`DEPLOY_CHECKPOINT_LOG.md`](./DEPLOY_CHECKPOINT_LOG.md):** Relatório de auditoria e log de checkpoints da entrega `v2.0.0`.

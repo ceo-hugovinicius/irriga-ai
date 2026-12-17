@@ -20,7 +20,7 @@
     { id: 'fruto_rachando',    emoji: '🍉', label: 'Fruto rachando' },
     { id: 'murcha_tarde',      emoji: '🥀', label: 'Murcha nas horas quentes' },
     { id: 'vazao_fraca_fim',   emoji: '🐌', label: 'Vazão fraca no fim da linha' },
-    { id: 'solo_encharcado',   emoji: ' puddles', emoji: '💦', label: 'Solo encharcado / musgo' },
+    { id: 'solo_encharcado',   emoji: '💦', label: 'Solo encharcado / musgo' },
     { id: 'praga_mosca',       emoji: '🐛', label: 'Praga / mosca-branca / pulgão' },
     { id: 'muda_travada',      emoji: '🌱', label: 'Planta travada (cresce devagar)' },
   ];
@@ -119,15 +119,16 @@ localizacao_sitio:
 cotas_e_seguranca:
   capacidade_caixa_litros: ${state.tank.capacity}
   nivel_atual_caixa_litros: ${Math.round(state.tank.level_L ?? state.tank.capacity)}
+  reserva_minima_litros: ${Math.round(C.reservaMinimaLitros ? C.reservaMinimaLitros(state.tank) : 300)}
   reserva_minima_obrigatoria_pct: ${state.tank.reserve_pct}
   cota_diaria_maxima_litros: ${state.quota.daily_L}
   margem_extra_era_bom_chover_pct: ${state.quota.boost_margin_pct || 15}
   eficiencia_filtro_120_mesh_pct: ${(state.filtro && state.filtro.pct) ?? 100}
 
 janelas_e_guarda_termica:
-  termino_alvorada_hhmm: "${state.windows.end_dawn}"
-  inicio_mais_cedo_noite_hhmm: "${state.windows.earliest}"
-  pulso_entardecer_hhmm: "${state.windows.evening}"
+  termino_alvorada_hhmm: "${state.windows.end_dawn || '05:30'}"
+  inicio_manha_cedo_hhmm: "${state.windows.dawn_start || '04:00'}"
+  pulso_entardecer_hhmm: "${state.windows.evening || '16:00'}"
   duracao_max_pulso_min: ${state.windows.pulse_max_min}
   intervalo_entre_zonas_min: ${state.windows.gap_min}
   guarda_termica_inicio_hhmm: "${state.thermal.start}"
@@ -235,14 +236,34 @@ ${zonasYaml}
           }
         } else if (k === 'cota_diaria_maxima_litros' || k === 'daily_L') {
           const num = Number(v);
-          if (num < 10 || num > 5000) erros.push(`Cota diária (${num} L) fora da faixa segura (10–5000 L).`);
+          if (num < 10 || num > 10000) erros.push(`Cota diária (${num} L) fora da faixa segura (10–10000 L).`);
           else if (novo.quota.daily_L !== num) { novo.quota.daily_L = num; mudancas.push(`Cota diária: ${num} L/dia`); }
+        } else if (k === 'capacidade_caixa_litros' || k === 'capacity') {
+          const num = C.clamp(Number(v), 100, 50000);
+          if (novo.tank.capacity !== num) {
+            novo.tank.capacity = num;
+            novo.tank.level_L = C.clamp(novo.tank.level_L ?? num, 0, num);
+            if (typeof novo.tank.reserve_L === 'number') {
+              novo.tank.reserve_L = C.clamp(novo.tank.reserve_L, 0, num);
+              novo.tank.reserve_pct = Math.round((100 * novo.tank.reserve_L) / num);
+            }
+            mudancas.push(`Capacidade da caixa: ${num} L`);
+          }
+        } else if (k === 'reserva_minima_litros' || k === 'reserve_L') {
+          const num = C.clamp(Number(v), 0, novo.tank.capacity || 1000);
+          novo.tank.reserve_L = num;
+          novo.tank.reserve_pct = Math.round((100 * num) / Math.max(100, novo.tank.capacity || 1000));
+          mudancas.push(`Reserva mínima da caixa: ${num} L`);
         } else if (k === 'nivel_atual_caixa_litros' || k === 'level_L') {
           const num = C.clamp(Number(v), 0, novo.tank.capacity);
           if (Math.round(novo.tank.level_L) !== Math.round(num)) { novo.tank.level_L = num; mudancas.push(`Nível da caixa: ${Math.round(num)} L`); }
         } else if (k === 'reserva_minima_obrigatoria_pct' || k === 'reserve_pct') {
-          const num = C.clamp(Number(v), 10, 60);
-          if (novo.tank.reserve_pct !== num) { novo.tank.reserve_pct = num; mudancas.push(`Reserva da caixa: ${num}%`); }
+          const num = C.clamp(Number(v), 0, 80);
+          if (novo.tank.reserve_pct !== num) {
+            novo.tank.reserve_pct = num;
+            novo.tank.reserve_L = Math.round(((novo.tank.capacity || 1000) * num) / 100);
+            mudancas.push(`Reserva da caixa: ${num}% (${novo.tank.reserve_L} L)`);
+          }
         } else if (k === 'termino_alvorada_hhmm' || k === 'end_dawn') {
           if (/^\d{2}:\d{2}$/.test(String(v)) && novo.windows.end_dawn !== v) { novo.windows.end_dawn = String(v); mudancas.push(`Término na alvorada: ${v}`); }
         } else if (k === 'pulso_entardecer_hhmm' || k === 'evening') {

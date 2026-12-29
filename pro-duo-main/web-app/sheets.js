@@ -2003,8 +2003,11 @@ function abrirModalCalibracao(aba = 'vazao') {
       toast('⚠️ Informe quantos litros reais encheram o recipiente!');
       return;
     }
-    if (pulsosLidos >= 15) {
-      const res = C.calcularCalibracaoVazao(pulsosLidos, litros, segLidos);
+    const telAgora = S.device?.telemetry || {};
+    const pulsosAgora = telAgora.cal_flow_pulses || 0;
+    const segAgora = telAgora.cal_flow_sec || 0;
+    if (pulsosAgora >= 15) {
+      const res = C.calcularCalibracaoVazao(pulsosAgora, litros, segAgora);
       if (!res.ok) { toast('⚠️ ' + res.erro); return; }
       S.hardware.vazao_cal.pulsos_por_litro = res.pulsosPorLitro;
       S.hardware.vazao_cal.ultima_calibracao = hoje();
@@ -2049,7 +2052,7 @@ function abrirModalCalibracao(aba = 'vazao') {
   abrirModal(`
     <div class="row between" style="margin-bottom:6px">
       <h3>🎯 Assistentes de Calibração</h3>
-      <span class="pill ${espOnline ? 'green' : 'amber'}">${espOnline ? '🟢 ESP32 Online' : '🟠 ESP32 Offline'}</span>
+      <span id="cal-modal-esp-pill" class="pill ${espOnline ? 'green' : 'amber'}">${espOnline ? '🟢 ESP32 Online' : '🟠 ESP32 Offline'}</span>
     </div>
     ${avisoCadeado()}
 
@@ -2077,13 +2080,16 @@ function abrirModalCalibracao(aba = 'vazao') {
 
         <div class="oled-screen" style="margin-bottom:10px">
           <div class="oled-head">
-            <span>CONTADOR DO SENSOR SF1 (GPIO 34)</span>
-            <span>${calFlowAtiva ? '🟢 MEDINDO' : 'PARADO'}</span>
+            <span>CONTADOR DO SENSOR SF1 (GPIO 21)</span>
+            <span id="cal-modal-flow-st">${calFlowAtiva ? '🟢 MEDINDO' : 'PARADO'}</span>
           </div>
-          <div style="font-size:15px;color:#FFF;font-weight:800">
+          <div id="cal-modal-flow-main" style="font-size:15px;color:#FFF;font-weight:800">
             Pulsos contados: ${pulsosLidos} · (~${(pulsosLidos / Math.max(1, pplAtual)).toFixed(2)} L)
           </div>
-          <div>Tempo de fluxo: ${segLidos.toFixed(1)} s | Fator atual salvo: ${Number(pplAtual).toFixed(1)} pulsos/L</div>
+          <div id="cal-modal-flow-sub">Tempo de fluxo: ${Number(segLidos).toFixed(1)} s | Fator atual salvo: ${Number(pplAtual).toFixed(1)} pulsos/L</div>
+          <div id="cal-modal-flow-diag" style="font-size:11.5px;color:#A7F3D0;margin-top:2px">
+            GPIO 21 agora: ${typeof tel.sf1_pin_high === 'boolean' ? (tel.sf1_pin_high ? '🟢 HIGH (~3,3V livre)' : '🔴 LOW (0V / GND)') : '--'} · Total (boot): ${tel.sf1_total_pulses || 0} pulsos
+          </div>
         </div>
 
         <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-bottom:12px">
@@ -2116,12 +2122,12 @@ function abrirModalCalibracao(aba = 'vazao') {
           <div class="oled-screen" style="margin:8px 0">
             <div class="oled-head">
               <span>PROVA REAL AUTOMÁTICA (RELÉ 1)</span>
-              <span>${tel.test_flow_active ? '💧 ENCHENDO...' : (tel.test_flow_done ? '✅ CONCLUÍDO' : 'PRONTO')}</span>
+              <span id="cal-modal-prova-st">${tel.test_flow_active ? '💧 ENCHENDO...' : (tel.test_flow_done ? '✅ CONCLUÍDO' : 'PRONTO')}</span>
             </div>
-            <div style="color:#FFF;font-weight:800">
+            <div id="cal-modal-prova-main" style="color:#FFF;font-weight:800">
               Entregue no teste: ${((tel.test_flow_pulses || 0) / Math.max(1, pplAtual)).toFixed(2)} L / ${(tel.test_flow_target_L || 0).toFixed(2)} L
             </div>
-            <div>Pulsos cortados via hardware: ${tel.test_flow_pulses || 0} pulsos</div>
+            <div id="cal-modal-prova-sub">Pulsos cortados via hardware: ${tel.test_flow_pulses || 0} pulsos</div>
           </div>
           <div class="chips" style="margin-bottom:8px">
             ${[1, 2, 5, 10].map((v) => `<button ${dis} class="chip" onclick="document.getElementById('inp-prova-litros').value='${v}'">${v} L${v === 2 ? ' (PET)' : ''}</button>`).join('')}
@@ -2167,14 +2173,14 @@ function abrirModalCalibracao(aba = 'vazao') {
         <div class="oled-screen" style="margin-top:10px">
           <div class="oled-head">
             <span>ULTRASSÔNICO À PROVA D'ÁGUA (TRIG 32 / ECHO 33)</span>
-            <span>${tel.ultra_ok ? '🟢 ECO OK' : 'AGUARDANDO'}</span>
+            <span id="cal-modal-ul-st">${tel.ultra_ok ? '🟢 ECO OK' : 'AGUARDANDO'}</span>
           </div>
-          <div style="color:#FFF;font-weight:800">
+          <div id="cal-modal-ul-dist" style="color:#FFF;font-weight:800">
             Distância até a água agora: ${distAtual ? `${Number(distAtual).toFixed(1)} cm` : '-- cm'}
             ${tel.ultra_lid ? ' ⚠️ [TAMPA ABERTA IGNORADA]' : ''}
           </div>
-          <div>Topo 100% cheia: ${Number(topoCm).toFixed(1)} cm | Fundo 0% seca: ${Number(fundoCm).toFixed(1)} cm</div>
-          <div>Lâmina útil total: ${Math.max(15, fundoCm - topoCm).toFixed(1)} cm → Volume estimado: ${fmtL(S.tank.level_L)}</div>
+          <div id="cal-modal-ul-lim">Topo 100% cheia: ${Number(topoCm).toFixed(1)} cm | Fundo 0% seca: ${Number(fundoCm).toFixed(1)} cm</div>
+          <div id="cal-modal-ul-vol">Lâmina útil total: ${Math.max(15, fundoCm - topoCm).toFixed(1)} cm → Volume estimado: ${fmtL(S.tank.level_L)}</div>
         </div>
 
         <!-- Atalhos de 1 Toque (Sem Usar o Cérebro!) -->
@@ -2217,6 +2223,55 @@ function abrirModalCalibracao(aba = 'vazao') {
   `);
 }
 
+window.atualizarModalCalibracaoAoVivo = function() {
+  const pill = document.getElementById('cal-modal-esp-pill');
+  if (!pill) return;
+  const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
+  const tel = S.device?.telemetry || {};
+  pill.className = `pill ${espOnline ? 'green' : 'amber'}`;
+  pill.textContent = espOnline ? '🟢 ESP32 Online' : '🟠 ESP32 Offline';
+
+  const pplAtual = Number(tel.sf1_ppl || S.hardware?.vazao_cal?.pulsos_por_litro || 450.0);
+  const flowMain = document.getElementById('cal-modal-flow-main');
+  if (flowMain) {
+    const pulsos = tel.cal_flow_pulses || 0;
+    const seg = Number(tel.cal_flow_sec || 0);
+    const stEl = document.getElementById('cal-modal-flow-st');
+    const subEl = document.getElementById('cal-modal-flow-sub');
+    const diagEl = document.getElementById('cal-modal-flow-diag');
+    if (stEl) stEl.textContent = tel.cal_flow_active ? '🟢 MEDINDO' : 'PARADO';
+    flowMain.textContent = `Pulsos contados: ${pulsos} · (~${(pulsos / Math.max(1, pplAtual)).toFixed(2)} L)`;
+    if (subEl) subEl.textContent = `Tempo de fluxo: ${seg.toFixed(1)} s | Fator atual salvo: ${pplAtual.toFixed(1)} pulsos/L`;
+    if (diagEl) {
+      const pinTxt = typeof tel.sf1_pin_high === 'boolean'
+        ? (tel.sf1_pin_high ? '🟢 HIGH (~3,3V livre)' : '🔴 LOW (0V / GND)')
+        : '--';
+      diagEl.textContent = `GPIO 21 agora: ${pinTxt} · Total (boot): ${tel.sf1_total_pulses || 0} pulsos`;
+    }
+    const pSt = document.getElementById('cal-modal-prova-st');
+    const pMain = document.getElementById('cal-modal-prova-main');
+    const pSub = document.getElementById('cal-modal-prova-sub');
+    if (pSt) pSt.textContent = tel.test_flow_active ? '💧 ENCHENDO...' : (tel.test_flow_done ? '✅ CONCLUÍDO' : 'PRONTO');
+    if (pMain) pMain.textContent = `Entregue no teste: ${((tel.test_flow_pulses || 0) / Math.max(1, pplAtual)).toFixed(2)} L / ${Number(tel.test_flow_target_L || 0).toFixed(2)} L`;
+    if (pSub) pSub.textContent = `Pulsos cortados via hardware: ${tel.test_flow_pulses || 0} pulsos`;
+  }
+
+  const ulDist = document.getElementById('cal-modal-ul-dist');
+  if (ulDist) {
+    const ultraCfg = S.hardware?.ultrassonico || {};
+    const distAtual = (espOnline && tel.ultra_ok && typeof tel.ultra_cm === 'number') ? tel.ultra_cm : ultraCfg.ultima_dist_cm;
+    const topoCm = Number(tel.ultra_top_cm || ultraCfg.dist_topo_cheia_cm || 25);
+    const fundoCm = Number(tel.ultra_bot_cm || ultraCfg.dist_fundo_vazia_cm || 170);
+    const ulSt = document.getElementById('cal-modal-ul-st');
+    const ulLim = document.getElementById('cal-modal-ul-lim');
+    const ulVol = document.getElementById('cal-modal-ul-vol');
+    if (ulSt) ulSt.textContent = tel.ultra_ok ? '🟢 ECO OK' : 'AGUARDANDO';
+    ulDist.textContent = `Distância até a água agora: ${distAtual ? `${Number(distAtual).toFixed(1)} cm` : '-- cm'}${tel.ultra_lid ? ' ⚠️ [TAMPA ABERTA IGNORADA]' : ''}`;
+    if (ulLim) ulLim.textContent = `Topo 100% cheia: ${topoCm.toFixed(1)} cm | Fundo 0% seca: ${fundoCm.toFixed(1)} cm`;
+    if (ulVol) ulVol.textContent = `Lâmina útil total: ${Math.max(15, fundoCm - topoCm).toFixed(1)} cm → Volume estimado: ${fmtL(S.tank.level_L)}`;
+  }
+};
+
 /* ============================================================================
  * 12. REDE LOCAL / TAG NFC (SEM INTERNET) & ATUALIZAÇÃO REMOTA OTA
  * ========================================================================== */
@@ -2227,12 +2282,12 @@ function abrirModalNfcRede() {
   const ipAtual = (tel.ip && tel.ip !== '0.0.0.0') ? tel.ip : (S.hardware.rede_local.ip_estatico || '');
   const urlNfcRecomendada = ipAtual ? `http://${ipAtual}/` : `http://${S.hardware.rede_local.mdns_host || 'irriga'}.local/`;
 
-  window._salvarRedeLocalNfc = function() {
-    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._salvarRedeLocalNfc()); return; }
+  window._salvarRedeLocalNfc = function(usarManual) {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._salvarRedeLocalNfc(usarManual)); return; }
     const ssid = document.getElementById('nfc-ssid')?.value.trim() || '';
     const pass = document.getElementById('nfc-pass')?.value || '';
-    const ipFixo = document.getElementById('nfc-ip-fixo')?.value.trim() || '';
-    const gw = document.getElementById('nfc-gw')?.value.trim() || '';
+    const ipFixo = usarManual ? (document.getElementById('nfc-ip-fixo')?.value.trim() || '') : '';
+    const gw = usarManual ? (document.getElementById('nfc-gw')?.value.trim() || '') : '';
 
     S.hardware.rede_local.ip_estatico = ipFixo;
     S.hardware.rede_local.gateway = gw;
@@ -2240,13 +2295,31 @@ function abrirModalNfcRede() {
 
     if (ssid) {
       enviarComando({ acao: 'config_wifi', ssid, pass, static_ip: ipFixo, gateway: gw });
-      toast(`📡 Wi-Fi "${ssid}" e IP fixo enviados ao ESP32!`);
+      toast(ipFixo ? `📡 Wi-Fi "${ssid}" com IP fixo ${ipFixo} enviado!` : `📡 Wi-Fi "${ssid}" (DHCP automático) enviado ao ESP32!`);
     } else {
       salvar();
       toast('💾 Endereço local salvo no aplicativo!');
     }
     abrirModalNfcRede();
   };
+
+  window._autoFixarIpNfc = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._autoFixarIpNfc()); return; }
+    enviarComando({ acao: 'auto_fixar_ip' });
+    toast('✨ ESP32 buscando IP livre na faixa do roteador via ARP...');
+  };
+
+  window._voltarDhcpNfc = function() {
+    if (S.ui.locked) { solicitarDestravamentoComPin(() => window._voltarDhcpNfc()); return; }
+    S.hardware.rede_local.ip_estatico = '';
+    S.hardware.rede_local.gateway = '';
+    enviarComando({ acao: 'usar_dhcp' });
+    toast('🔄 DHCP automático solicitado ao ESP32!');
+  };
+
+  const modoIpTxt = tel.ip_mode === 'static'
+    ? `IP Fixo (${esc(tel.static_ip || ipAtual)})`
+    : `DHCP Automático (${esc(ipAtual || 'aguardando')})`;
 
   abrirModal(`
     <h3>📲 Acesso Presencial via Tag NFC (Zero Internet)</h3>
@@ -2262,13 +2335,25 @@ function abrirModalNfcRede() {
         <button class="btn blue sm" onclick="navigator.clipboard?.writeText('${esc(urlNfcRecomendada)}');toast('📋 Link copiado para gravar na Tag NFC!')">📋 Copiar Link</button>
       </div>
       <div class="t12 ink2" style="margin-top:6px">
+        • Modo atual: <b>${modoIpTxt}</b>${tel.gw ? ` · Roteador: <code>${esc(tel.gw)}</code>` : ''}<br/>
         • Também responde via mDNS em <b>http://irriga.local/</b> (iPhone/PC/Android 12+).<br/>
-        • Se até o roteador Wi-Fi da fazenda desligar, o ESP32 cria automaticamente o Wi-Fi direto de emergência <b>Irriga.ai-Local</b> (<code>http://192.168.4.1/</code>)!
+        • Resgate físico: segure o botão <b>BOOT</b> na placa ESP32 por <b>5s</b> para reabrir o Wi-Fi <b>Irriga.ai-Local</b> (<code>http://192.168.4.1/</code>).
       </div>
     </div>
 
     <div class="card" style="margin-top:12px;background:var(--sub);padding:13px 14px">
-      <div class="t13 b" style="margin-bottom:6px">📶 Configurar Wi-Fi do Sítio & IP Estático no ESP32</div>
+      <div class="t13 b" style="margin-bottom:6px">✨ Fixação Automática de IP Seguro (Recomendado)</div>
+      <p class="t12 ink2" style="margin-bottom:10px">
+        O ESP32 detecta automaticamente a faixa do seu roteador (ex: <code>192.168.0.x</code> ou <code>192.168.1.x</code>), verifica via <b>ARP</b> um IP livre fora da faixa DHCP e fixa sem risco de conflito ou erro de digitação!
+      </p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button ${dis} class="btn blue" onclick="window._autoFixarIpNfc()">✨ Fixar IP Seguro Agora</button>
+        <button ${dis} class="btn" onclick="window._voltarDhcpNfc()">🔄 Voltar p/ DHCP</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px;background:var(--sub);padding:13px 14px">
+      <div class="t13 b" style="margin-bottom:6px">📶 Trocar Wi-Fi do Sítio no ESP32</div>
       <div class="field" style="margin-top:6px">
         <label>Nome do Wi-Fi do Sítio (SSID)</label>
         <input ${dis} id="nfc-ssid" type="text" value="${esc(tel.wifi_ssid || '')}" placeholder="Ex: WiFi_Fazenda" />
@@ -2277,19 +2362,27 @@ function abrirModalNfcRede() {
         <label>Senha do Wi-Fi</label>
         <input ${dis} id="nfc-pass" type="password" placeholder="Digite para configurar/alterar" />
       </div>
-      <div class="shifts-grid">
-        <div class="field">
-          <label>IP Estático Fixo (Recomendado p/ Tag NFC)</label>
-          <input ${dis} id="nfc-ip-fixo" type="text" value="${esc(ipAtual)}" placeholder="Ex: 192.168.1.150" />
-        </div>
-        <div class="field">
-          <label>Gateway do Roteador</label>
-          <input ${dis} id="nfc-gw" type="text" value="${esc(S.hardware.rede_local.gateway || '')}" placeholder="Ex: 192.168.1.1" />
-        </div>
-      </div>
-      <button ${dis} class="btn primary full" style="margin-top:12px" onclick="window._salvarRedeLocalNfc()">
-        💾 Enviar Wi-Fi e IP Fixo para o ESP32
+      <button ${dis} class="btn primary full" style="margin-top:10px" onclick="window._salvarRedeLocalNfc(false)">
+        💾 Conectar Wi-Fi (IP Automático / DHCP)
       </button>
+
+      <details style="margin-top:12px;padding-top:10px;border-top:1px dashed var(--line)">
+        <summary class="t12 b ink2" style="cursor:pointer">⚙️ Avançado: Definir IP Fixo Manualmente</summary>
+        <p class="t12 ink2" style="margin:6px 0">Se um IP manual ficar fora da faixa do roteador, o ESP32 detecta via ARP e volta sozinho para DHCP após ~17s.</p>
+        <div class="shifts-grid">
+          <div class="field">
+            <label>IP Estático Manual</label>
+            <input ${dis} id="nfc-ip-fixo" type="text" value="${esc(S.hardware.rede_local.ip_estatico || '')}" placeholder="Vazio = DHCP automático" />
+          </div>
+          <div class="field">
+            <label>Gateway do Roteador</label>
+            <input ${dis} id="nfc-gw" type="text" value="${esc(tel.gw || S.hardware.rede_local.gateway || '')}" placeholder="Ex: 192.168.0.1" />
+          </div>
+        </div>
+        <button ${dis} class="btn full" style="margin-top:8px" onclick="window._salvarRedeLocalNfc(true)">
+          Salvar Wi-Fi com IP Manual
+        </button>
+      </details>
     </div>
 
     <div class="alert good" style="margin-top:10px">

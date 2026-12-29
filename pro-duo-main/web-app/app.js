@@ -1490,9 +1490,12 @@ function render() {
     ${renderSecaoLuzia()}
     ${renderConsoleInferior(P, agora, usado)}
     <p class="mute t12" style="text-align:center;margin-top:4px">
-      Irriga.ai Pro-Duo · <b>v2.0.1 (S.A.B.I.Á. + L.U.Z.I.A.)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
+      Irriga.ai Pro-Duo · <b>v2.0.4 (S.A.B.I.Á. + L.U.Z.I.A.)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
     </p>
   `;
+  if (typeof window.atualizarModalCalibracaoAoVivo === 'function') {
+    window.atualizarModalCalibracaoAoVivo();
+  }
 }
 
 function renderCabecalho() {
@@ -2126,7 +2129,7 @@ function renderConsoleInferior(P, agora, usado) {
           <!-- Tela Virtual 1 (Equivalente evoluído do antigo OLED Pág. 1) -->
           <div class="oled-screen">
             <div class="oled-head">
-              <span>IRRIGA.AI v2.0.0 · S.A.B.I.Á.</span>
+              <span>IRRIGA.AI v${esc(tel.v || '2.0.4')} · S.A.B.I.Á.</span>
               <span>${esc(tel.clock || 'RTC AUTO')}</span>
             </div>
             <div style="color:#FFF;font-weight:800;margin-bottom:4px">&gt; ${esc(statusOled)}</div>

@@ -2399,7 +2399,7 @@ function abrirModalNfcRede() {
 function abrirModalOta() {
   const espOnline = !!(S.device?.online && (Date.now() - (S.device?.lastSeen || 0) < 35000));
   const tel = S.device?.telemetry || {};
-  const verHw = tel.v || S.hardware?.ota?.versao_atual || '2.0.0';
+  const verHw = tel.v || S.hardware?.ota?.versao_atual || (typeof APP_VERSION === 'string' ? APP_VERSION : '2.0.4');
   const localBase = typeof obterUrlBaseLocalEsp32 === 'function' ? obterUrlBaseLocalEsp32() : '';
 
   window._dispararOtaRemoto = function() {
@@ -2467,7 +2467,7 @@ function abrirModalOta() {
       </p>
       <div class="field">
         <label>URL HTTPS do arquivo <code>firmware.bin</code></label>
-        <input id="ota-remoto-url" type="url" value="${esc(S.hardware?.ota?.manifest_url || '')}" placeholder="https://github.com/.../releases/download/v2.0.1/firmware.bin" />
+        <input id="ota-remoto-url" type="url" value="${esc(S.hardware?.ota?.manifest_url || '')}" placeholder="https://raw.githubusercontent.com/.../ota-updates/v2.0.4/firmware-v2.0.4.bin" />
       </div>
       <div class="field">
         <label>Confirme seu PIN de 4 dígitos para autorizar a gravação</label>

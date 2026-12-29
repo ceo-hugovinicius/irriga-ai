@@ -934,7 +934,7 @@
       crop: { id: cropId, plantio, anterior },
     });
     return {
-      versao: '2.0.1',
+      versao: '2.0.4',
       schemaVer: 201,
       site: { nome: 'Sítio — São Vicente do Seridó (PB)', lat: -6.95325, lon: -36.36853, tz: 'America/Fortaleza' },
       soil: 'franco_arenoso',
@@ -982,7 +982,7 @@
           ap_emergencia: true,
         },
         ota: {
-          versao_atual: '2.0.1',
+          versao_atual: '2.0.4',
           manifest_url: '',
           ultimo_update: null,
         },

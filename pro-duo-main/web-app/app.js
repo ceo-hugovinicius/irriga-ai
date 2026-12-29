@@ -39,13 +39,14 @@ function salvarSegredoTelegram(token, chatId) {
 }
 
 /* ---------------- Estado persistente ---------------- */
+const APP_VERSION = '2.0.4';
 let S = carregar();
 let deferredPwaPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPwaPrompt = e; render(); });
 
 function novoEstado() {
   const base = C.estadoPadrao();
-  base.versao = '2.0.1';
+  base.versao = APP_VERSION;
   base.schemaVer = 201;
   base.zones[0].crop = null;
   base.zones[1].crop = null;
@@ -114,7 +115,7 @@ function carregar() {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const st = Object.assign(novoEstado(), JSON.parse(raw));
-      st.versao = '2.0.1';
+      st.versao = APP_VERSION;
       // Migração única v2.0.1: aplica as novas dimensões reais do sítio (Caixa 1.000 L · Reserva Gado 300 L · Cota 2.000 L/dia)
       if (!st.schemaVer || st.schemaVer < 201) {
         st.tank = {
@@ -917,6 +918,7 @@ function iniciarMqttNuvem() {
           telemetry: isOnline ? data : null,
         };
         if (isOnline) {
+          if (typeof data.v === 'string' && S.hardware?.ota) S.hardware.ota.versao_atual = data.v;
           if (typeof data.tank_L === 'number') S.tank.level_L = data.tank_L;
           if (typeof data.filter_pct === 'number') S.filtro.pct = data.filter_pct;
           if (typeof data.sf1_ppl === 'number') S.hardware.vazao_cal.pulsos_por_litro = data.sf1_ppl;
@@ -1133,6 +1135,7 @@ async function sincronizarEsp32() {
     const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2200);
     const st = await (await fetch(base + '/api/status', { signal: ctl.signal })).json();
     S.device = { ...S.device, online: true, lastSeen: Date.now(), status: st, telemetry: st, localActive: true };
+    if (typeof st.v === 'string' && S.hardware?.ota) S.hardware.ota.versao_atual = st.v;
     if (typeof st.tank_L === 'number') S.tank.level_L = st.tank_L;
     if (typeof st.filter_pct === 'number') S.filtro.pct = st.filter_pct;
     if (typeof st.sf1_ppl === 'number') S.hardware.vazao_cal.pulsos_por_litro = st.sf1_ppl;
@@ -1490,7 +1493,7 @@ function render() {
     ${renderSecaoLuzia()}
     ${renderConsoleInferior(P, agora, usado)}
     <p class="mute t12" style="text-align:center;margin-top:4px">
-      Irriga.ai Pro-Duo · <b>v2.0.4 (S.A.B.I.Á. + L.U.Z.I.A.)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
+      Irriga.ai Pro-Duo · <b>v${APP_VERSION} (S.A.B.I.Á. + L.U.Z.I.A.)</b> · <a href="./dev-gui.html" style="color:var(--blue);font-weight:750;text-decoration:none">🛠️ Bancada de Testes (Dev-GUI)</a>
     </p>
   `;
   if (typeof window.atualizarModalCalibracaoAoVivo === 'function') {
@@ -1507,7 +1510,7 @@ function renderCabecalho() {
       <div>
         <div class="brand-title">
           <span>Irriga.ai</span>
-          <span class="pill green" style="font-size:11px;padding:2px 8px">2.0.1</span>
+          <span class="pill green" style="font-size:11px;padding:2px 8px">${APP_VERSION}</span>
         </div>
         <div class="brand-sub">📍 ${esc(S.site.nome)}</div>
       </div>
@@ -2129,7 +2132,7 @@ function renderConsoleInferior(P, agora, usado) {
           <!-- Tela Virtual 1 (Equivalente evoluído do antigo OLED Pág. 1) -->
           <div class="oled-screen">
             <div class="oled-head">
-              <span>IRRIGA.AI v${esc(tel.v || '2.0.4')} · S.A.B.I.Á.</span>
+              <span>IRRIGA.AI v${esc(tel.v || APP_VERSION)} · S.A.B.I.Á.</span>
               <span>${esc(tel.clock || 'RTC AUTO')}</span>
             </div>
             <div style="color:#FFF;font-weight:800;margin-bottom:4px">&gt; ${esc(statusOled)}</div>

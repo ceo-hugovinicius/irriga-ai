@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>S.A.B.I.Á. + L.U.Z.I.A. · Bancada de Engenharia (Dev-GUI v2.0.0)</title>
+  <title>S.A.B.I.Á. + L.U.Z.I.A. · Bancada de Engenharia (Dev-GUI v2.0.4)</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
@@ -35,7 +35,7 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>🛠️ S.A.B.I.Á. + L.U.Z.I.A. · Bancada Dev-GUI (v2.0.0)</h1>
+        <h1>🛠️ S.A.B.I.Á. + L.U.Z.I.A. · Bancada Dev-GUI (v2.0.4)</h1>
         <div style="color:var(--mute);font-size:13px">Sincronizada em tempo real com <code>index.html</code> · Console Presencial, Ultrassônico, Buzzer Suave e 8 Relés</div>
       </div>
       <div style="display:flex;gap:8px">
@@ -180,7 +180,7 @@
       let oledLines = [];
       if (oledPage === 0) {
         oledLines = [
-          `CONSOLE S.A.B.I.A. v2.0.0 [T1]`,
+          `CONSOLE S.A.B.I.A. v2.0.4 [T1]`,
           `Status: ${S.pause?.indefinite || (S.pause?.until && Date.parse(S.pause.until) > Date.now()) ? 'PAUSADO' : '2 TURNOS (04h/16h)'}`,
           `Pedido: ${Math.round(p.pedidoRealL)}L | Cota: ${Math.round(p.totalL)}/${S.quota.daily_L}L`,
           `Caixa: ${Math.round(S.tank.level_L)}L | Ultra: ${S.hardware?.ultrassonico?.modo_aprendizado_fundo ? 'CAL.FUNDO ON' : 'TRAVADO'}`,

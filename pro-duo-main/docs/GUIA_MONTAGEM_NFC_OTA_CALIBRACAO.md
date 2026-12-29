@@ -30,9 +30,9 @@
 
 | Componente | Pino ESP32 | Alimentação | Regra Elétrica Crítica na Montagem |
 | :--- | :---: | :---: | :--- |
-| **Ultrassônico `TRIG`** *(JSN-SR04T)* | `GPIO 32` |Placa `5V` | Ligação direta `GPIO 32 -> TRIG` ($3,3\text{V}$ aciona normalmente o disparo). |
-| **Ultrassônico `ECHO`** *(JSN-SR04T)* | `GPIO 33` | Placa `5V` | **USAR DIVISOR RESISTIVO (`5V -> 3,3V`)**: `ECHO -> 10 kΩ -> GPIO 33 -> 20 kΩ (dois de 10 kΩ em série) -> GND`. |
-| **Sensor de Vazão Hall `SF1`** | `GPIO 34` | `5V` | **USAR DIVISOR RESISTIVO (`5V -> 3,3V`)**: `Fio Amarelo -> 10 kΩ -> GPIO 34 -> 20 kΩ (dois de 10 kΩ em série) -> GND`. |
+| **Ultrassônico `TRIG`** *(JSN-SR04T V3.0)* | `GPIO 32` | Placa `3V3` | Ligação direta `GPIO 32 -> TRIG` (sem resistor!). |
+| **Ultrassônico `ECHO`** *(JSN-SR04T V3.0)* | `GPIO 33` | Placa `3V3` | Ligação direta `ECHO -> GPIO 33` (com o sensor alimentado em `3V3`, o `ECHO` nunca passa de `3,3V` — **zero resistores!**). |
+| **Sensor de Vazão Hall `SF1`** | `GPIO 21` | `5V` | **Ligação direta `Fio Amarelo -> GPIO 21` (sem resistores!)**: a partir da `v2.0.3`, o `GPIO 21` usa `INPUT_PULLUP` interno de `3,3V` compatível com a saída *Open-Collector* do `SF1`. |
 | **Buzzer Ativo 5V** | `GPIO 2` | `3.3V` / `5V` | Positivo do módulo no `GPIO 2` (ou `VCC` + sinal em `GPIO 2` se módulo de 3 pinos) e `GND`. O firmware usa PWM $24\text{ kHz}$ para produzir micro-chirps suaves (*"Canto do Sabiá"*) e silêncio automático das `21h` às `06h`. |
 | **4 Botões Físicos (Futuro)** | `13, 14, 26, 27` | — | **Não conectar fios agora.** O firmware mantém esses pinos isolados por software (`botoes_fisicos_ativos = false`) para que nunca sofram interferência eletromagnética com os bornes vazios. Quando soldar no futuro, basta ativar a chave em **⚙️ Ajustes**. |
 | **Display OLED 0.96"** | *Removido* | — | Substituído integralmente pelo **Console Presencial Inferior** + **Tag NFC Local**. |

@@ -14,8 +14,8 @@
 //      - Agendas puras por dias/horários (com suporte a virada de meia-noite) e
 //        datas específicas, persistidas em NVS e independentes de clima/cota.
 //  • Sensores & Calibração Assistida:
-//      - Vazão Hall SF1 (GPIO 34): Assistente de Balde/Garrafa via Tê manual sem
-//        necessidade de cronômetro + trava real de cano seco e rompimento.
+//      - Vazão Hall SF1 (GPIO 21 — INPUT_PULLUP interno 3.3V, zero resistores):
+//        Assistente de Balde/Garrafa via Tê manual sem cronômetro + trava real de cano seco e rompimento.
 //      - Ultrassônico à Prova d'Água JSN-SR04T / AJ-SR04M (TRIG=32, ECHO=33):
 //        Mediana de 5 pulsos, filtro anti-tampa aberta e Modo Passivo Liga/Desliga
 //        de Aprendizado do Fundo da Caixa.
@@ -45,13 +45,17 @@
 #include <sys/time.h>
 #include <esp_task_wdt.h>
 #include <esp_ota_ops.h>
+#include <lwip/etharp.h>
+#include <lwip/netif.h>
+#include <lwip/tcpip.h>
+#include <lwip/priv/tcpip_priv.h>
 
 #include "pinout_pro_duo.h"
 #include "local_console_html.h"
 
 using namespace IrrigaPins;
 
-#define FIRMWARE_VERSION "2.0.1"
+#define FIRMWARE_VERSION "2.0.4"
 
 // Em simulação Wokwi pura, defina -DWOKWI_SIM_FLOW=1 se quiser simular pulsos sem sensor físico.
 // Em produção no campo, NUNCA simula vazão quando pulses == 0 para garantir a trava de cano seco!
@@ -180,7 +184,8 @@ uint32_t lastMorningTurnYmd  = 0;
 uint32_t lastEveningTurnYmd  = 0;
 
 // --- Sensor de Vazão Hall SF1 & Assistente de Calibração ---
-volatile uint32_t sf1Pulses  = 0;
+volatile uint32_t sf1Pulses           = 0;
+volatile uint32_t sf1TotalPulsesBoot  = 0;
 float sf1PulsesPerLiter      = DEFAULT_SF1_PPL;
 float currentFlowLpm         = 0.0f;
 uint32_t lastFlowCalcMs      = 0;
@@ -206,6 +211,7 @@ uint32_t flowTestLastActivityMs      = 0;
 
 void IRAM_ATTR onSf1Pulse() {
     sf1Pulses++;
+    sf1TotalPulsesBoot++;
     if (flowTestActive) {
         uint32_t p = flowTestPulses + 1;
         flowTestPulses = p;
@@ -247,6 +253,14 @@ String mdnsHost              = "irriga";
 bool emergencyApEnabled      = true;
 bool softApActive            = false;
 uint32_t wifiDisconnectedMs  = 0;
+uint32_t wifiConnectedAtMs   = 0;
+uint32_t pendingWifiReconnMs = 0;
+bool staticIpGwVerified      = false;
+uint8_t staticIpGwFails      = 0;
+uint32_t lastGwCheckMs       = 0;
+uint32_t bootBtnDownMs       = 0;
+bool bootBtnHandled          = false;
+String serialCmdBuf          = "";
 
 String tgToken               = "";
 String tgChatId              = "";
@@ -282,6 +296,10 @@ void recalcularPlanoDoDia();
 void publicarStatusMqtt();
 void atualizarLuzia();
 bool relogioValido(struct tm& ti);
+bool ipRespondeArp(IPAddress ip, uint16_t waitMs = 300);
+bool escolherIpFixoSeguroAuto(IPAddress& outIp, IPAddress& outGw, IPAddress& outMask);
+void resetarWifiParaApEmergencia(const char* origem);
+void reverterParaDhcpAutomatico(const char* motivo);
 
 // ==============================================================================
 // 2. RELÓGIO NTP / EPOCH E CONSOLE LOGS
@@ -1637,26 +1655,86 @@ String executarComandoGeral(JsonDocument& doc) {
         logConsole("CALIB", "Fundo 0% salvo em " + String(ultraBottomEmptyCm, 1) + " cm e calibracao travada!");
         return "Fundo salvo em " + String(ultraBottomEmptyCm, 1) + " cm e travado!";
     }
-    // --- Configuração de Wi-Fi & IP Estático para Tag NFC ---
+    // --- Configuração de Wi-Fi & IP Estático Seguro para Tag NFC ---
     else if (acao == "config_wifi") {
         String nSsid = doc["ssid"] | "";
         String nPass = doc["pass"] | "";
         String nIp   = doc["static_ip"] | "";
         String nGw   = doc["gateway"] | "";
-        if (nSsid.length() > 0) {
-            wifiSsid = nSsid;
-            if (nPass.length() > 0 || doc["clear_pass"] == true) wifiPass = nPass;
-            staticIpStr = nIp;
-            staticGwStr = nGw;
-            prefs.putString("wf_ssid", wifiSsid);
-            prefs.putString("wf_pass", wifiPass);
-            prefs.putString("wf_ip", staticIpStr);
-            prefs.putString("wf_gw", staticGwStr);
-            logConsole("WIFI", "Nova rede salva: " + wifiSsid + (staticIpStr.length() ? (" IP fixo " + staticIpStr) : " DHCP"));
-            WiFi.disconnect();
-            lastWifiAttemptMs = 0;
-            return "Rede salva! Conectando a " + wifiSsid;
+        nSsid.trim(); nIp.trim(); nGw.trim();
+        if (nSsid.length() == 0) {
+            return "Informe o nome do Wi-Fi (SSID)!";
         }
+        if (nIp.length() > 0) {
+            IPAddress pIp, pGw;
+            if (!pIp.fromString(nIp) || pIp[3] < 2 || pIp[3] > 254) {
+                return "IP fixo invalido! Deixe vazio para DHCP automatico.";
+            }
+            if (nGw.length() > 0) {
+                if (!pGw.fromString(nGw)) {
+                    return "Gateway invalido! Deixe vazio para DHCP automatico.";
+                }
+            } else {
+                pGw = IPAddress(pIp[0], pIp[1], pIp[2], 1);
+                nGw = pGw.toString();
+            }
+            if (pIp == pGw || pIp[0] != pGw[0] || pIp[1] != pGw[1] || pIp[2] != pGw[2]) {
+                return "IP fixo e Gateway devem estar na mesma faixa (ex: 192.168.0.220 e 192.168.0.1)!";
+            }
+            if (WiFi.status() == WL_CONNECTED && WiFi.SSID() == nSsid) {
+                IPAddress curGw = WiFi.gatewayIP();
+                if (curGw[0] != 0 && (pIp[0] != curGw[0] || pIp[1] != curGw[1] || pIp[2] != curGw[2])) {
+                    return "IP " + nIp + " fora da rede atual (roteador " + curGw.toString() + ")! Use DHCP ou Fixar IP Automatico.";
+                }
+            }
+        } else {
+            nGw = "";
+        }
+
+        wifiSsid = nSsid;
+        if (nPass.length() > 0 || doc["clear_pass"] == true) wifiPass = nPass;
+        staticIpStr = nIp;
+        staticGwStr = nGw;
+        staticMaskStr = "255.255.255.0";
+        prefs.putString("wf_ssid", wifiSsid);
+        prefs.putString("wf_pass", wifiPass);
+        prefs.putString("wf_ip", staticIpStr);
+        prefs.putString("wf_gw", staticGwStr);
+        prefs.putString("wf_mask", staticMaskStr);
+        logConsole("WIFI", "Nova rede salva: " + wifiSsid + (staticIpStr.length() ? (" IP fixo " + staticIpStr) : " (DHCP automatico)"));
+        pendingWifiReconnMs = millis() + 600UL;
+        return "Rede salva! Conectando a " + wifiSsid + (staticIpStr.length() ? (" em " + staticIpStr) : " via DHCP...");
+    } else if (acao == "auto_fixar_ip") {
+        if (WiFi.status() != WL_CONNECTED) {
+            return "Conecte primeiro o ESP32 ao Wi-Fi do roteador (DHCP) antes de fixar o IP!";
+        }
+        IPAddress outIp, outGw, outMask;
+        if (!escolherIpFixoSeguroAuto(outIp, outGw, outMask)) {
+            return "Nao foi possivel validar o roteador ou encontrar IP livre. Mantido em DHCP!";
+        }
+        staticIpStr   = outIp.toString();
+        staticGwStr   = outGw.toString();
+        staticMaskStr = outMask.toString();
+        prefs.putString("wf_ip", staticIpStr);
+        prefs.putString("wf_gw", staticGwStr);
+        prefs.putString("wf_mask", staticMaskStr);
+        tocarSom(SND_CALIB_OK, true);
+        logConsole("WIFI", "IP fixo automatico verificado via ARP: " + staticIpStr + " (GW " + staticGwStr + ")");
+        pendingWifiReconnMs = millis() + 700UL;
+        return "IP fixo seguro " + staticIpStr + " selecionado e livre! Reconectando...";
+    } else if (acao == "usar_dhcp") {
+        staticIpStr   = "";
+        staticGwStr   = "";
+        staticMaskStr = "255.255.255.0";
+        prefs.putString("wf_ip", "");
+        prefs.putString("wf_gw", "");
+        prefs.putString("wf_mask", staticMaskStr);
+        logConsole("WIFI", "Modo DHCP automatico ativado pelo usuario");
+        pendingWifiReconnMs = millis() + 600UL;
+        return "DHCP automatico ativado! Reconectando ao roteador...";
+    } else if (acao == "reset_wifi") {
+        resetarWifiParaApEmergencia("Comando Console");
+        return "Wi-Fi resetado! Reabrindo Irriga.ai-Local...";
     }
     // --- Atualização OTA Remota (de Outra Cidade via HTTPS Pull) ---
     else if (acao == "ota_remoto") {
@@ -1683,7 +1761,11 @@ void preencherStatusJson(JsonDocument& doc, bool incluirLogsCompletos) {
     doc["ts"]             = millis();
     doc["clock"]          = stringHorarioAtual();
     doc["wifi_ssid"]      = WiFi.status() == WL_CONNECTED ? WiFi.SSID() : String("");
+    doc["wifi_saved_ssid"]= wifiSsid;
     doc["ip"]             = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : (softApActive ? WiFi.softAPIP().toString() : String("0.0.0.0"));
+    doc["gw"]             = WiFi.status() == WL_CONNECTED ? WiFi.gatewayIP().toString() : staticGwStr;
+    doc["ip_mode"]        = staticIpStr.length() >= 7 ? "static" : "dhcp";
+    doc["static_ip"]      = staticIpStr;
     doc["rssi"]           = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
     doc["mdns"]           = mdnsHost;
     doc["ap_active"]      = softApActive;
@@ -1698,6 +1780,8 @@ void preencherStatusJson(JsonDocument& doc, bool incluirLogsCompletos) {
     doc["ext_flow"]       = externalFlowDetected;
     doc["ext_unmetered_L"]= externalUnmeteredL;
     doc["sf1_ppl"]        = sf1PulsesPerLiter;
+    doc["sf1_pin_high"]   = (digitalRead(PIN_FLOW_SENSOR_SF1) == HIGH);
+    doc["sf1_total_pulses"] = (uint32_t)sf1TotalPulsesBoot;
 
     doc["ultra_ok"]       = ultraHasValidEcho;
     doc["ultra_cm"]       = ultraHasValidEcho ? ultraLastValidCm : 0.0f;
@@ -1758,8 +1842,86 @@ void preencherStatusJson(JsonDocument& doc, bool incluirLogsCompletos) {
 }
 
 // ==============================================================================
-// 13. SERVIDOR HTTP LOCAL (TAG NFC / PORTAL CAPTIVE / OTA PUSH .BIN) E MQTT
+// 13. REDE INTELIGENTE (ARP AUTO-IP, AUTO-HEAL DHCP, BOOT RESET), HTTP & MQTT
 // ==============================================================================
+struct ArpCallCtx {
+    struct tcpip_api_call_data call;
+    ip4_addr_t target;
+    bool found;
+};
+
+static struct netif* obterNetifSta() {
+    struct netif* n = netif_list;
+    while (n != nullptr) {
+        if (n->name[0] == 's' && n->name[1] == 't') return n;
+        n = n->next;
+    }
+    return netif_default;
+}
+
+static err_t arpSendLwipCb(struct tcpip_api_call_data* data) {
+    ArpCallCtx* ctx = reinterpret_cast<ArpCallCtx*>(data);
+    struct netif* n = obterNetifSta();
+    if (!n || !netif_is_up(n)) return ERR_IF;
+    return etharp_request(n, &ctx->target);
+}
+
+static err_t arpFindLwipCb(struct tcpip_api_call_data* data) {
+    ArpCallCtx* ctx = reinterpret_cast<ArpCallCtx*>(data);
+    struct netif* n = obterNetifSta();
+    ctx->found = false;
+    if (!n) return ERR_IF;
+    struct eth_addr* eth_ret = nullptr;
+    const ip4_addr_t* ip_ret = nullptr;
+    if (etharp_find_addr(n, &ctx->target, &eth_ret, &ip_ret) >= 0) {
+        ctx->found = true;
+    }
+    return ERR_OK;
+}
+
+bool ipRespondeArp(IPAddress ip, uint16_t waitMs) {
+    if (WiFi.status() != WL_CONNECTED) return false;
+    if (ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0) return false;
+    ArpCallCtx ctx{};
+    IP4_ADDR(&ctx.target, ip[0], ip[1], ip[2], ip[3]);
+    ctx.found = false;
+    if (tcpip_api_call(arpSendLwipCb, &ctx.call) != ERR_OK) return false;
+    uint32_t t0 = millis();
+    while (millis() - t0 < waitMs) {
+        delay(25);
+        esp_task_wdt_reset();
+        tcpip_api_call(arpFindLwipCb, &ctx.call);
+        if (ctx.found) return true;
+    }
+    return false;
+}
+
+bool escolherIpFixoSeguroAuto(IPAddress& outIp, IPAddress& outGw, IPAddress& outMask) {
+    if (WiFi.status() != WL_CONNECTED) return false;
+    IPAddress curIp = WiFi.localIP();
+    IPAddress gw    = WiFi.gatewayIP();
+    IPAddress mask  = WiFi.subnetMask();
+    if (gw[0] == 0) return false;
+    if (!ipRespondeArp(gw, 500)) return false;
+
+    uint8_t startOffset = (uint8_t)(ESP.getEfuseMac() % 25ULL);
+    for (uint8_t i = 0; i < 30; i++) {
+        uint8_t host = 220 + ((startOffset + i) % 30); // Faixa alta segura (.220 a .249)
+        IPAddress cand(gw[0], gw[1], gw[2], host);
+        if (cand == gw) continue;
+        if (cand == curIp) {
+            outIp = cand; outGw = gw; outMask = mask;
+            return true;
+        }
+        // Dupla sonda ARP para ter certeza de que nenhum outro dispositivo usa esse IP
+        if (!ipRespondeArp(cand, 260) && !ipRespondeArp(cand, 220)) {
+            outIp = cand; outGw = gw; outMask = mask;
+            return true;
+        }
+    }
+    return false;
+}
+
 void iniciarSoftApEmergencia() {
     if (softApActive) return;
     WiFi.mode(WIFI_AP_STA);
@@ -1780,11 +1942,100 @@ void conectarWifiEstacao() {
             if (!mask.fromString(staticMaskStr)) mask = IPAddress(255, 255, 255, 0);
             IPAddress dns1(8, 8, 8, 8), dns2(1, 1, 1, 1);
             WiFi.config(ip, gw, mask, dns1, dns2);
+        } else {
+            WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
         }
+    } else {
+        // Garante retorno real a DHCP (sem manter IP estatico antigo em RAM)
+        WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     }
 
     WiFi.begin(targetSsid.c_str(), targetPass.c_str());
     lastWifiAttemptMs = millis();
+}
+
+void reverterParaDhcpAutomatico(const char* motivo) {
+    logConsole("REDE", String("Auto-recuperacao DHCP: ") + motivo);
+    staticIpStr   = "";
+    staticGwStr   = "";
+    staticMaskStr = "255.255.255.0";
+    prefs.putString("wf_ip", "");
+    prefs.putString("wf_gw", "");
+    prefs.putString("wf_mask", staticMaskStr);
+    staticIpGwVerified = true;
+    staticIpGwFails    = 0;
+    wifiConnectedAtMs  = 0;
+    WiFi.disconnect(false);
+    delay(150);
+    conectarWifiEstacao();
+}
+
+void resetarWifiParaApEmergencia(const char* origem) {
+    wifiSsid      = "";
+    wifiPass      = "";
+    staticIpStr   = "";
+    staticGwStr   = "";
+    staticMaskStr = "255.255.255.0";
+    prefs.putString("wf_ssid", "");
+    prefs.putString("wf_pass", "");
+    prefs.putString("wf_ip", "");
+    prefs.putString("wf_gw", "");
+    prefs.putString("wf_mask", staticMaskStr);
+    logConsole("WIFI", String("Reset de Wi-Fi (") + origem + ")! Reabrindo Irriga.ai-Local...");
+    tocarSom(SND_CALIB_OK, true);
+    WiFi.disconnect(false, true);
+    delay(300);
+    ESP.restart();
+}
+
+void processarBotaoBootResetWifi() {
+    bool low = (digitalRead(PIN_BTN_BOOT_RESET) == LOW);
+    uint32_t now = millis();
+    if (low) {
+        if (bootBtnDownMs == 0) {
+            bootBtnDownMs = now;
+            bootBtnHandled = false;
+        } else if (!bootBtnHandled && (now - bootBtnDownMs >= 5000UL)) {
+            bootBtnHandled = true;
+            resetarWifiParaApEmergencia("Botao BOOT 5s");
+        }
+    } else {
+        bootBtnDownMs = 0;
+        bootBtnHandled = false;
+    }
+}
+
+void processarComandosSeriais() {
+    while (Serial.available()) {
+        char c = (char)Serial.read();
+        if (c == '\r') continue;
+        if (c == '\n') {
+            serialCmdBuf.trim();
+            serialCmdBuf.toUpperCase();
+            if (serialCmdBuf == "STATUS") {
+                Serial.println("--- STATUS REDE S.A.B.I.A. v" FIRMWARE_VERSION " ---");
+                Serial.println("SSID salvo: " + (wifiSsid.length() ? wifiSsid : String("(vazio)")));
+                Serial.println("Wi-Fi STA:  " + String(WiFi.status() == WL_CONNECTED ? "CONECTADO" : "DESCONECTADO"));
+                Serial.println("IP atual:   " + WiFi.localIP().toString() + " | GW: " + WiFi.gatewayIP().toString());
+                Serial.println("Modo IP:    " + String(staticIpStr.length() >= 7 ? ("FIXO " + staticIpStr) : "DHCP"));
+                Serial.println("SoftAP:     " + String(softApActive ? "ATIVO (Irriga.ai-Local)" : "DESLIGADO"));
+                Serial.println("MQTT:       " + String(mqttClient.connected() ? "CONECTADO" : "DESCONECTADO"));
+            } else if (serialCmdBuf == "WIFI_DHCP") {
+                reverterParaDhcpAutomatico("Comando Serial WIFI_DHCP");
+            } else if (serialCmdBuf == "WIFI_RESET") {
+                resetarWifiParaApEmergencia("Comando Serial WIFI_RESET");
+            } else if (serialCmdBuf == "WIFI_AP") {
+                iniciarSoftApEmergencia();
+            } else if (serialCmdBuf == "REBOOT") {
+                Serial.println("[SYS] Reiniciando ESP32...");
+                delay(150);
+                ESP.restart();
+            }
+            serialCmdBuf = "";
+        } else if (serialCmdBuf.length() < 48) {
+            serialCmdBuf += c;
+        }
+    }
 }
 
 void configurarRotasHttp() {
@@ -1835,6 +2086,7 @@ void configurarRotasHttp() {
         JsonDocument res;
         res["ok"] = true;
         res["msg"] = respMsg;
+        if (staticIpStr.length() >= 7) res["new_ip"] = staticIpStr;
         String out;
         serializeJson(res, out);
         server.send(200, "application/json", out);
@@ -1910,31 +2162,99 @@ void gerenciarRedeEMqtt() {
         dnsServer.processNextRequest();
     }
 
+    if (pendingWifiReconnMs > 0 && now >= pendingWifiReconnMs) {
+        pendingWifiReconnMs = 0;
+        mdnsStarted        = false;
+        wifiConnectedAtMs  = 0;
+        staticIpGwVerified = (staticIpStr.length() < 7);
+        staticIpGwFails    = 0;
+        lastGwCheckMs      = 0;
+        wifiDisconnectedMs = now;
+        WiFi.disconnect(false);
+        delay(120);
+        conectarWifiEstacao();
+        return;
+    }
+
     if (WiFi.status() != WL_CONNECTED) {
         mdnsStarted = false;
+        wifiConnectedAtMs = 0;
+        staticIpGwVerified = false;
+        staticIpGwFails = 0;
         if (wifiDisconnectedMs == 0) wifiDisconnectedMs = now;
-        // Se passar 45s sem achar o roteador (ou se ainda não há Wi-Fi salvo), liga o AP local de emergência
-        if (emergencyApEnabled && !softApActive && (wifiSsid.length() == 0 || (now - wifiDisconnectedMs > 45000UL))) {
+        // Se passar 25s sem achar o roteador (ou se ainda não há Wi-Fi salvo), liga o AP local de emergência
+        if (emergencyApEnabled && !softApActive && (wifiSsid.length() == 0 || (now - wifiDisconnectedMs > 25000UL))) {
             iniciarSoftApEmergencia();
         }
-        if (lastWifiAttemptMs == 0 || (now - lastWifiAttemptMs > 12000UL)) {
-            conectarWifiEstacao();
+        // Evita varreduras constantes de STA que derrubam clientes conectados no AP local Irriga.ai-Local
+        if (wifiSsid.length() > 0) {
+            if (!softApActive) {
+                if (lastWifiAttemptMs == 0 || (now - lastWifiAttemptMs > 12000UL)) {
+                    conectarWifiEstacao();
+                }
+            } else if (WiFi.softAPgetStationNum() == 0 && (now - lastWifiAttemptMs > 60000UL)) {
+                conectarWifiEstacao();
+            }
         }
         return;
     }
 
     wifiDisconnectedMs = 0;
+    if (wifiConnectedAtMs == 0) {
+        wifiConnectedAtMs = now;
+        staticIpGwFails = 0;
+        lastGwCheckMs = 0;
+        staticIpGwVerified = (staticIpStr.length() < 7);
+    }
+
+    // Guarda Anti-Travamento de IP Estático: confirma via ARP local (sem precisar de internet!)
+    // que o gateway configurado responde. Se falhar 4x (~17s), reverte sozinho para DHCP!
+    if (staticIpStr.length() >= 7 && !staticIpGwVerified) {
+        bool horaDeTestar = (lastGwCheckMs == 0)
+            ? (now - wifiConnectedAtMs >= 1500UL)
+            : (now - lastGwCheckMs >= 5000UL);
+        if (horaDeTestar) {
+            lastGwCheckMs = now;
+            IPAddress gw = WiFi.gatewayIP();
+            if (ipRespondeArp(gw, 450)) {
+                staticIpGwVerified = true;
+                staticIpGwFails = 0;
+                logConsole("REDE", "Gateway " + gw.toString() + " validado via ARP (IP fixo OK)");
+            } else {
+                staticIpGwFails++;
+                logConsole("REDE", "Aviso: gateway " + gw.toString() + " sem resposta ARP (" + String(staticIpGwFails) + "/4)");
+                if (staticIpGwFails >= 4) {
+                    String motivo = "IP fixo " + staticIpStr + " incompativel com o roteador (gateway " + gw.toString() + " inalcancavel)";
+                    reverterParaDhcpAutomatico(motivo.c_str());
+                    return;
+                }
+            }
+        }
+    }
+
     if (!mdnsStarted) {
         if (MDNS.begin(mdnsHost.c_str())) {
             MDNS.addService("http", "tcp", 80);
             mdnsStarted = true;
-            logConsole("REDE", "Wi-Fi conectado! IP: " + WiFi.localIP().toString() + " | http://" + mdnsHost + ".local");
+            String modo = staticIpStr.length() >= 7 ? "FIXO" : "DHCP";
+            logConsole("REDE", "Wi-Fi conectado (" + modo + ")! IP: " + WiFi.localIP().toString() + " | GW: " + WiFi.gatewayIP().toString() + " | http://" + mdnsHost + ".local");
         }
     }
-    if (!ntpStarted) {
+    if (!ntpStarted && staticIpGwVerified) {
         configTime(-3 * 3600, 0, "a.st1.ntp.br", "pool.ntp.org", "time.nist.gov");
         ntpStarted = true;
     }
+
+    // Se o Wi-Fi principal estabilizou e ninguém está conectado no AP de emergência, desliga o SoftAP
+    if (softApActive && staticIpGwVerified && (now - wifiConnectedAtMs > 15000UL) && WiFi.softAPgetStationNum() == 0) {
+        dnsServer.stop();
+        WiFi.softAPdisconnect(true);
+        WiFi.mode(WIFI_STA);
+        softApActive = false;
+        logConsole("WIFI", "AP local desligado (Wi-Fi principal estavel)");
+    }
+
+    if (!staticIpGwVerified) return;
 
     if (!mqttClient.connected()) {
         if (lastMqttReconnectMs == 0 || (now - lastMqttReconnectMs > 5000UL)) {
@@ -1943,7 +2263,7 @@ void gerenciarRedeEMqtt() {
             if (uniqueClientId.length() == 0) {
                 uniqueClientId = "SABIA-" + String((uint32_t)ESP.getEfuseMac(), HEX) + "-" + String(random(1000, 9999), HEX);
             }
-            const char* willMsg = "{\"v\":\"2.0.1\",\"online\":false,\"active_zone\":0,\"queue_z1_L\":0,\"queue_z2_L\":0,\"alert\":\"SABIÁ OFFLINE\"}";
+            const char* willMsg = "{\"v\":\"" FIRMWARE_VERSION "\",\"online\":false,\"active_zone\":0,\"queue_z1_L\":0,\"queue_z2_L\":0,\"alert\":\"SABIÁ OFFLINE\"}";
             if (mqttClient.connect(uniqueClientId.c_str(), MQTT_TOPIC_STATUS, 1, true, willMsg)) {
                 mqttClient.subscribe(MQTT_TOPIC_CMD);
                 mqttClient.subscribe(MQTT_TOPIC_PLAN);
@@ -1953,7 +2273,8 @@ void gerenciarRedeEMqtt() {
         }
     } else {
         mqttClient.loop();
-        if (now - lastMqttStatusPubMs > 8000UL) {
+        uint32_t mqttPubIntervalMs = (flowCalibActive || flowTestActive) ? 1500UL : 8000UL;
+        if (now - lastMqttStatusPubMs > mqttPubIntervalMs) {
             lastMqttStatusPubMs = now;
             publicarStatusMqtt();
         }
@@ -1978,18 +2299,19 @@ void setup() {
     digitalWrite(PIN_BUZZER, LOW);
     buzzerAttachCarrier(24000);
 
-    // 3. Botões Físicos (mantidos em INPUT_PULLUP seguro para implementação futura)
+    // 3. Botões Físicos (mantidos em INPUT_PULLUP seguro) + Botão BOOT da placa (Reset Wi-Fi 5s)
     pinMode(PIN_BTN_PAUSE,       INPUT_PULLUP);
     pinMode(PIN_BTN_WATER_NOW,   INPUT_PULLUP);
     pinMode(PIN_BTN_WISH_RAIN,   INPUT_PULLUP);
     pinMode(PIN_BTN_RAINED_HERE, INPUT_PULLUP);
+    pinMode(PIN_BTN_BOOT_RESET,  INPUT_PULLUP);
 
-    // 4. Sensor Ultrassônico à Prova d'Água (TRIG=32, ECHO=33) e Vazão Hall SF1 (GPIO 34)
+    // 4. Sensor Ultrassônico à Prova d'Água (TRIG=32, ECHO=33 em 3.3V) e Vazão Hall SF1 (GPIO 21 INPUT_PULLUP)
     pinMode(PIN_ULTRA_TRIG, OUTPUT);
     digitalWrite(PIN_ULTRA_TRIG, LOW);
     pinMode(PIN_ULTRA_ECHO, INPUT);
 
-    pinMode(PIN_FLOW_SENSOR_SF1, INPUT);
+    pinMode(PIN_FLOW_SENSOR_SF1, INPUT_PULLUP);
     attachInterrupt(digitalPinToInterrupt(PIN_FLOW_SENSOR_SF1), onSf1Pulse, FALLING);
 
     // 5. Memória Flash Não-Volátil (NVS Preferences)
@@ -2001,6 +2323,7 @@ void setup() {
     wifiPass               = prefs.getString("wf_pass", "");
     staticIpStr            = prefs.getString("wf_ip", "");
     staticGwStr            = prefs.getString("wf_gw", "");
+    staticMaskStr          = prefs.getString("wf_mask", "255.255.255.0");
     sf1PulsesPerLiter      = prefs.getFloat("sf1_ppl", DEFAULT_SF1_PPL);
     daily_quota_L          = prefs.getFloat("quota_L", 2000.0f);
     tank_capacity_L        = prefs.getFloat("tank_cap", 1000.0f);
@@ -2064,7 +2387,7 @@ void setup() {
     esp_task_wdt_add(NULL);
 #endif
 
-    logConsole("BOOT", "S.A.B.I.A. + L.U.Z.I.A. v2.0.1 prontos! Caixa=" + String(tank_capacity_L, 0) + "L (Res.Gado=" + String(tank_reserve_L, 0) + "L) Cota=" + String(daily_quota_L, 0) + "L");
+    logConsole("BOOT", "S.A.B.I.A. + L.U.Z.I.A. v" FIRMWARE_VERSION " prontos! Caixa=" + String(tank_capacity_L, 0) + "L (Res.Gado=" + String(tank_reserve_L, 0) + "L) Cota=" + String(daily_quota_L, 0) + "L");
     tocarSom(SND_BOOT, true);
 }
 
@@ -2072,6 +2395,8 @@ void loop() {
     esp_task_wdt_reset();
     server.handleClient();
     gerenciarRedeEMqtt();
+    processarBotaoBootResetWifi();
+    processarComandosSeriais();
     processarBotoesFisicos();
     atualizarUltrassonicoCaixa();
     atualizarSensorVazaoETravas();

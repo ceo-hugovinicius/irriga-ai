@@ -3,6 +3,8 @@ node_modules/
 .pio/
 build/
 dist/
+__pycache__/
+*.pyc
 
 # Arquivos temporários do sistema
 .DS_Store

@@ -2,11 +2,15 @@
 #include <Arduino.h>
 
 // ==============================================================================
-// 🌱 Irriga.ai Pro-Duo · v2.0.1 — Mapeamento Oficial de Pinos (ESP32 38p V4 / 32U)
+// 🌱 Irriga.ai Pro-Duo · v2.0.3 — Mapeamento Oficial de Pinos (ESP32 38p V4 / 32U)
 // ==============================================================================
-// ARQUITETURA FÍSICA DE DEPLOY REAL (S.A.B.I.Á. + L.U.Z.I.A.):
+// ARQUITETURA FÍSICA DE DEPLOY REAL (S.A.B.I.Á. + L.U.Z.I.A. — ZERO RESISTORES!):
 //  • Sem Display OLED físico (migrado para Console Local/Web + Tag NFC).
-//  • Nível da Caixa 1.000 L (Reserva Gado 300 L) via Sensor Ultrassônico (JSN-SR04T / AJ-SR04M).
+//  • Sem Protoboard e Sem Divisores Resistivos:
+//      - Ultrassônico (JSN-SR04T V3.0 / AJ-SR04M): alimentado em 3.3V (3V3) ->
+//        TRIG=GPIO 32 e ECHO=GPIO 33 ligados DIRETAMENTE (sinal nunca passa de 3.3V).
+//      - Vazão Hall SF1 (YF-B5 Open-Collector): alimentado em 5V (Vermelho/Preto) ->
+//        Fio Amarelo ligado DIRETAMENTE no GPIO 21 com INPUT_PULLUP interno de 3.3V!
 //  • 4 Botões Físicos mantidos mapeados para expansão futura, porém DESATIVADOS
 //    por software na montagem inicial (imunes a ruído EMI com bornes abertos).
 //  • Placa de 8 Relés dividida de forma limpa:
@@ -16,17 +20,15 @@
 // REGRA DE SEGURANÇA ELÉTRICA CRÍTICA:
 //  1. Os pinos de botões futuros (13, 14, 26, 27) permanecem em INPUT_PULLUP.
 //     JAMAIS configure-os como OUTPUT HIGH!
-//  2. Os sinais 5V do Sensor de Vazão Hall (SF1 -> GPIO 34) e do pino ECHO do
-//     Ultrassônico (ECHO -> GPIO 33) DEVEM passar por divisor resistivo 5V -> 3.3V:
-//     [Sinal 5V] ──[ 10 kΩ ]──┬──> [GPIO do ESP32]
-//                             └──[ 20 kΩ (2x 10kΩ em série) ]──> [GND]
+//  2. O Ultrassônico ligado direto no GPIO 33 DEVE ser alimentado em 3.3V (3V3).
+//     Se algum dia mudar a alimentação dele para 5V, usar conversor de nível lógico!
 // ==============================================================================
 
 namespace IrrigaPins {
 
-    // --- 1. SENSOR ULTRASSÔNICO À PROVA D'ÁGUA (JSN-SR04T / AJ-SR04M) ---
-    constexpr uint8_t PIN_ULTRA_TRIG       = 32; // Saída 3.3V (aceita direto pelo TRIG do JSN-SR04T)
-    constexpr uint8_t PIN_ULTRA_ECHO       = 33; // Entrada 3.3V (USAR DIVISOR RESISTIVO 10k/20k NO ECHO 5V!)
+    // --- 1. SENSOR ULTRASSÔNICO À PROVA D'ÁGUA (JSN-SR04T V3.0 / AJ-SR04M em 3.3V) ---
+    constexpr uint8_t PIN_ULTRA_TRIG       = 32; // Saída 3.3V (ligação direta no TRIG)
+    constexpr uint8_t PIN_ULTRA_ECHO       = 33; // Entrada 3.3V (ligação direta no ECHO com sensor em 3V3!)
 
     // --- 2. OS 4 BOTÕES FÍSICOS (RESERVADOS P/ FUTURO — INPUT_PULLUP -> GND) ---
     // Por padrão desconectados no primeiro deploy (chave lógica `physicalButtonsEnabled = false`)
@@ -35,8 +37,10 @@ namespace IrrigaPins {
     constexpr uint8_t PIN_BTN_WISH_RAIN    = 26; // B3: 🌧️ "Era bom que chovesse" (+25% / +50% 24h)
     constexpr uint8_t PIN_BTN_RAINED_HERE  = 27; // B4: ☔ "Choveu aqui" (5 / 15 / 30 mm)
 
-    // --- 3. SENSOR DE VAZÃO HALL SF1 E ENTRADAS ANALÓGICAS DE EXPANSÃO ---
-    constexpr uint8_t PIN_FLOW_SENSOR_SF1  = 34; // Entrada pura (USAR DIVISOR 10k/20k SE ALIMENTADO EM 5V + PULLUP)
+    // --- 3. SENSOR DE VAZÃO HALL SF1 (DIRETO SEM RESISTOR) E EXPANSÃO ---
+    // GPIO 21 tem INPUT_PULLUP interno de 3.3V! Compatível direto com a saída Open-Collector do SF1 (YF-B5).
+    constexpr uint8_t PIN_FLOW_SENSOR_SF1  = 21; // Fio Amarelo direto no GPIO 21 (INPUT_PULLUP interno 3.3V!)
+    constexpr uint8_t PIN_EXP_SENSOR_0     = 34; // Livre p/ expansão futura (INPUT ONLY)
     constexpr uint8_t PIN_EXP_SENSOR_1     = 35; // Livre p/ expansão futura (INPUT ONLY)
     constexpr uint8_t PIN_EXP_SENSOR_2     = 36; // Livre p/ pressão / bateria (INPUT ONLY)
     constexpr uint8_t PIN_EXP_SENSOR_3     = 39; // Livre p/ sensor solo futuro (INPUT ONLY)
@@ -56,6 +60,9 @@ namespace IrrigaPins {
 
     // --- 5. ALERTA SONORO SUAVE (Buzzer Ativo 5V c/ Envelope PWM 24 kHz) ---
     constexpr uint8_t PIN_BUZZER           = 2;  // GPIO 2 (Active HIGH / Modulado por PWM Suave)
+
+    // --- 6. BOTÃO FÍSICO BOOT DA PLACA ESP32 (RESGATE WI-FI / AP EMERGÊNCIA) ---
+    constexpr uint8_t PIN_BTN_BOOT_RESET   = 0;  // GPIO 0 (Active LOW — segurar 5s limpa Wi-Fi/IP e reabre Irriga.ai-Local)
 
     constexpr uint8_t RELAY_ON             = LOW;
     constexpr uint8_t RELAY_OFF            = HIGH;

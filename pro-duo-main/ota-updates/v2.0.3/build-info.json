@@ -1,0 +1,11 @@
+{
+  "version": "2.0.3",
+  "tag": "v2.0.3",
+  "file": "firmware-v2.0.3.bin",
+  "relative_path": "v2.0.3/firmware-v2.0.3.bin",
+  "size_bytes": 1292736,
+  "sha256": "bccb54a2e5b9a0296bc61246961769dfa779cc84a25d45309e10637bd83de973",
+  "board": "esp32dev",
+  "partitions": "min_spiffs.csv",
+  "built_at": "2026-12-28T03:57:38-03:00"
+}

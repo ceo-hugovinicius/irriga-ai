@@ -68,7 +68,7 @@ details summary::-webkit-details-marker{display:none}
   <!-- Visor Console (Substituto Físico do OLED) -->
   <div class="lcd">
     <div class="lcd-top">
-      <span id="lcd-ver">S.A.B.I.Á. v2.0.1</span>
+      <span id="lcd-ver">S.A.B.I.Á. v2.0.4</span>
       <span id="lcd-clk">--:--:--</span>
     </div>
     <div class="lcd-main" id="lcd-headline">CARREGANDO TELEMETRIA...</div>
@@ -116,6 +116,7 @@ details summary::-webkit-details-marker{display:none}
     <div class="lcd" style="margin:10px 0;padding:10px">
       <div id="cal-flow-status">Status: Parado (Fator atual: <b id="cal-ppl-cur">450.0</b> pulsos/L)</div>
       <div style="font-size:16px;color:#FFF;margin-top:4px">Pulsos lidos: <b id="cal-pulses">0</b> · Estimado: <b id="cal-est-l">0.00 L</b> (<span id="cal-sec">0</span>s)</div>
+      <div id="cal-pin-diag" style="font-size:12px;color:#A7F3D0;margin-top:4px">Diagnóstico GPIO 21: -- · Pulsos totais (boot): 0</div>
     </div>
     <div class="grid2">
       <button class="blue" onclick="iniciarCalVazao()">▶️ 1. Iniciar Contagem</button>
@@ -163,28 +164,44 @@ details summary::-webkit-details-marker{display:none}
     </div>
   </details>
 
-  <!-- Rede Wi-Fi, IP Estático para Tag NFC & Atualização OTA Local -->
+  <!-- Rede Wi-Fi, IP Automático Seguro para Tag NFC & Atualização OTA Local -->
   <details class="card">
-    <summary><span>📶 Wi-Fi, IP Fixo p/ Tag NFC & Atualização OTA (.bin)</span><span>▾</span></summary>
+    <summary><span>📶 Wi-Fi, IP Seguro p/ Tag NFC & Atualização OTA (.bin)</span><span>▾</span></summary>
     <div style="margin-top:10px;padding:10px;border-radius:12px;background:var(--blue-bg);color:var(--blue);font-size:13px">
       📲 <b>Endereço para gravar na Tag NFC:</b> <code id="nfc-url-hint">http://irriga.local</code>
       <button style="padding:4px 8px;font-size:11.5px;margin-left:6px" onclick="copiarNfc()">Copiar</button>
+      <div id="wf-mode-lbl" style="font-size:11.5px;margin-top:4px;opacity:.9">Modo IP atual: DHCP Automático</div>
     </div>
     <label>Nome do Wi-Fi do Sítio (SSID)</label>
     <input id="wf-ssid" placeholder="Ex: WiFi-Fazenda"/>
     <label>Senha do Wi-Fi</label>
     <input id="wf-pass" type="password" placeholder="Senha do roteador"/>
-    <div class="grid2">
-      <div>
-        <label>IP Fixo Local (Recomendado p/ NFC)</label>
-        <input id="wf-ip" placeholder="Ex: 192.168.1.150 (vazio = DHCP)"/>
-      </div>
-      <div>
-        <label>Gateway (IP do Roteador)</label>
-        <input id="wf-gw" placeholder="Ex: 192.168.1.1"/>
+    <button class="primary" style="width:100%;margin-top:10px" onclick="salvarWifi()">💾 Conectar Wi-Fi (IP Automático / DHCP)</button>
+
+    <div style="margin-top:12px;padding:10px;border-radius:12px;background:var(--sub);border:1px solid var(--line)">
+      <div style="font-size:12.5px;font-weight:800;margin-bottom:4px">✨ IP Fixo Automático (Sem Risco de Erro ou Conflito)</div>
+      <p style="font-size:12px;color:var(--mute);margin-bottom:8px">Depois de conectado ao Wi-Fi, o próprio ESP32 descobre a faixa do seu roteador, testa via ARP um IP livre fora da faixa DHCP e fixa automaticamente para sua Tag NFC.</p>
+      <div class="grid2">
+        <button class="blue" onclick="autoFixarIp()">✨ Fixar IP Seguro Agora</button>
+        <button onclick="cmd({acao:'usar_dhcp'})">🔄 Voltar p/ DHCP</button>
       </div>
     </div>
-    <button class="primary" style="width:100%;margin-top:10px" onclick="salvarWifi()">💾 Salvar Wi-Fi / IP Fixo e Reconectar</button>
+
+    <details style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--line)">
+      <summary style="font-size:12.5px;color:var(--mute)">⚙️ Avançado: Definir IP Fixo Manualmente</summary>
+      <p style="font-size:11.5px;color:var(--mute);margin:6px 0">Só preencha se você souber a faixa exata do roteador. Se errar, o ESP32 reverte sozinho para DHCP após ~17s (ou segure o botão <b>BOOT</b> na placa por 5s).</p>
+      <div class="grid2">
+        <div>
+          <label>IP Fixo Local</label>
+          <input id="wf-ip" placeholder="Vazio = DHCP automático"/>
+        </div>
+        <div>
+          <label>Gateway (IP do Roteador)</label>
+          <input id="wf-gw" placeholder="Ex: 192.168.0.1"/>
+        </div>
+      </div>
+      <button class="amber" style="width:100%;margin-top:8px" onclick="salvarWifi(true)">Salvar Wi-Fi com IP Manual</button>
+    </details>
 
     <hr style="border:0;border-top:1px solid var(--line);margin:16px 0"/>
     <div class="sec">🚀 Atualização de Firmware Local (Arquivo .bin sem Internet)</div>
@@ -233,14 +250,28 @@ function copiarNfc(){
   msg('📋 Copiado: ' + u);
 }
 
-async function salvarWifi(){
+async function salvarWifi(usarManual){
   const ssid = document.getElementById('wf-ssid').value.trim();
   const pass = document.getElementById('wf-pass').value;
-  const ip = document.getElementById('wf-ip').value.trim();
-  const gw = document.getElementById('wf-gw').value.trim();
+  const ip = usarManual ? document.getElementById('wf-ip').value.trim() : '';
+  const gw = usarManual ? document.getElementById('wf-gw').value.trim() : '';
   if(!ssid){msg('Digite o nome do Wi-Fi!');return;}
-  msg('📡 Salvando rede e reiniciando Wi-Fi...');
+  msg('📡 Salvando rede e conectando...');
   await cmd({acao:'config_wifi', ssid, pass, static_ip: ip, gateway: gw});
+}
+
+async function autoFixarIp(){
+  msg('🔍 Escaneando rede via ARP para achar IP livre...');
+  try{
+    const r = await fetch('/api/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acao:'auto_fixar_ip',epoch_s:Math.floor(Date.now()/1000)})});
+    const j = await r.json();
+    msg(j.msg || 'IP fixo configurado!');
+    if(j.new_ip){
+      setTimeout(()=>{ msg('🔄 Redirecionando para http://' + j.new_ip + '/'); location.href = 'http://' + j.new_ip + '/'; }, 3500);
+    } else {
+      atualizar();
+    }
+  }catch(e){msg('❌ Sem resposta do ESP32');}
 }
 
 async function enviarOtaLocal(){
@@ -269,6 +300,10 @@ async function atualizar(){
     document.getElementById('conn-pill').className = 'pill green';
     document.getElementById('net-sub').textContent = (s.wifi_ssid ? 'Wi-Fi: ' + s.wifi_ssid + ' (' + s.rssi + ' dBm)' : 'Modo Ponto de Acesso Direto') + ' · http://' + (s.mdns || 'irriga') + '.local';
     document.getElementById('nfc-url-hint').textContent = s.ip && s.ip !== '0.0.0.0' ? ('http://' + s.ip) : ('http://' + (s.mdns || 'irriga') + '.local');
+    const wfMode = document.getElementById('wf-mode-lbl');
+    if(wfMode) wfMode.textContent = (s.ip_mode === 'static' ? 'Modo IP atual: Fixo (' + (s.static_ip || s.ip) + ')' : 'Modo IP atual: DHCP Automático (' + (s.ip || '--') + ')') + (s.gw ? (' · Roteador: ' + s.gw) : '');
+    const ssidEl = document.getElementById('wf-ssid');
+    if(ssidEl && !ssidEl.value && (s.wifi_ssid || s.wifi_saved_ssid)) ssidEl.value = s.wifi_ssid || s.wifi_saved_ssid;
     document.getElementById('lcd-ver').textContent = 'S.A.B.I.Á. v' + (s.v || '2.0.0') + (s.ultra_learn ? ' [CAL.FUNDO ON]' : '');
     document.getElementById('lcd-clk').textContent = s.clock || '--:--:--';
 
@@ -284,30 +319,37 @@ async function atualizar(){
     const capT = Math.max(100, s.tank_cap_L || 1000);
     const pctT = Math.round((100*(s.tank_L||0))/capT);
     document.getElementById('lcd-tank').textContent = '🪣 Caixa: ' + Math.round(s.tank_L||0) + '/' + Math.round(capT) + 'L (' + pctT + '%)';
-    document.getElementById('lcd-ultra').textContent = '📏 Ultrassom: ' + (s.ultra_ok ? s.ultra_cm.toFixed(1) + ' cm' : 'Sem eco (fallback)') + (s.ultra_lid ? ' ⚠️TAMPA' : '');
-    document.getElementById('lcd-flow').textContent = '💧 Vazão: ' + (s.flow_lpm||0).toFixed(2) + ' L/m' + (s.ext_flow ? ' [EXT]' : '');
+    document.getElementById('lcd-ultra').textContent = '📏 Ultrassom: ' + (s.ultra_ok ? Number(s.ultra_cm||0).toFixed(1) + ' cm' : 'Sem eco (fallback)') + (s.ultra_lid ? ' ⚠️TAMPA' : '');
+    document.getElementById('lcd-flow').textContent = '💧 Vazão: ' + Number(s.flow_lpm||0).toFixed(2) + ' L/m' + (s.ext_flow ? ' [EXT]' : '');
     document.getElementById('lcd-quota').textContent = '🎯 Cota: ' + Math.round(s.tot_deliv_L||0) + ' / ' + Math.round(s.quota_L||2000) + ' L';
     document.getElementById('lcd-z1').textContent = '🌱 Z1: ' + Math.round(s.z1_deliv_L||0) + ' L (Fila ' + Math.round(s.queue_z1_L||0) + 'L)';
     document.getElementById('lcd-z2').textContent = '🌿 Z2: ' + Math.round(s.z2_deliv_L||0) + ' L (Fila ' + Math.round(s.queue_z2_L||0) + 'L)';
     document.getElementById('btn-pausa').textContent = s.paused ? '▶️ Retomar Auto' : '⏸️ Pausar 2h';
 
     if(Array.isArray(s.logs) && s.logs.length){
-      document.getElementById('lcd-logs').innerHTML = s.logs.map(l => '<div>' + l.replace(/</g,'&lt;') + '</div>').join('');
+      document.getElementById('lcd-logs').innerHTML = s.logs.map(l => '<div>' + String(l||'').replace(/</g,'&lt;') + '</div>').join('');
     }
 
-    document.getElementById('cal-ppl-cur').textContent = (s.sf1_ppl||450).toFixed(1);
+    const pplVal = Number(s.sf1_ppl||450);
     document.getElementById('cal-pulses').textContent = s.cal_flow_pulses || 0;
-    document.getElementById('cal-est-l').textContent = ((s.cal_flow_pulses||0)/(s.sf1_ppl||450)).toFixed(2) + ' L';
-    document.getElementById('cal-sec').textContent = (s.cal_flow_sec||0).toFixed(1);
+    document.getElementById('cal-est-l').textContent = ((s.cal_flow_pulses||0)/Math.max(1, pplVal)).toFixed(2) + ' L';
+    document.getElementById('cal-sec').textContent = Number(s.cal_flow_sec||0).toFixed(1);
     document.getElementById('cal-flow-status').innerHTML = s.cal_flow_active
       ? '<span style="color:#FDE047">🟢 CONTANDO PULSOS AO VIVO — Abra o registro manual!</span>'
-      : 'Status: Parado (Fator salvo: <b>' + (s.sf1_ppl||450).toFixed(1) + '</b> pulsos/L)';
+      : 'Status: Parado (Fator salvo: <b id="cal-ppl-cur">' + pplVal.toFixed(1) + '</b> pulsos/L)';
+    const pinDiagEl = document.getElementById('cal-pin-diag');
+    if(pinDiagEl){
+      const pinTxt = typeof s.sf1_pin_high === 'boolean'
+        ? (s.sf1_pin_high ? '🟢 HIGH (~3,3V livre)' : '🔴 LOW (0V / puxado p/ GND)')
+        : '--';
+      pinDiagEl.textContent = 'GPIO 21 agora: ' + pinTxt + ' · Total desde boot: ' + (s.sf1_total_pulses || 0) + ' pulsos';
+    }
 
     const tfEl = document.getElementById('test-flow-lbl');
     if(tfEl){
-      const entL = ((s.test_flow_pulses||0)/(s.sf1_ppl||450)).toFixed(2);
+      const entL = ((s.test_flow_pulses||0)/Math.max(1, pplVal)).toFixed(2);
       tfEl.textContent = s.test_flow_active
-        ? ('💧 Despejando: ' + entL + ' L / ' + (s.test_flow_target_L||0).toFixed(2) + ' L (' + (s.test_flow_pulses||0) + ' pulsos)')
+        ? ('💧 Despejando: ' + entL + ' L / ' + Number(s.test_flow_target_L||0).toFixed(2) + ' L (' + (s.test_flow_pulses||0) + ' pulsos)')
         : (s.test_flow_done ? ('✅ Concluído! Fechou em ' + entL + ' L exatos.') : 'Status prova real: Pronto');
     }
 
@@ -315,7 +357,7 @@ async function atualizar(){
       ? '🎯 Aprendizado Passivo do Fundo: LIGADO (Aferindo)'
       : '🔒 Aprendizado Passivo do Fundo: TRAVADO (Protegido)';
     document.getElementById('btn-ul-toggle').textContent = s.ultra_learn ? '🔒 Travar Agora' : '🎯 Ativar Aferição';
-    document.getElementById('ul-vals-lbl').textContent = 'Agora: ' + (s.ultra_ok ? s.ultra_cm.toFixed(1)+' cm' : '--') + ' · Cheia (100%): ' + (s.ultra_top_cm||25).toFixed(1) + ' cm · Fundo (0%): ' + (s.ultra_bot_cm||170).toFixed(1) + ' cm';
+    document.getElementById('ul-vals-lbl').textContent = 'Agora: ' + (s.ultra_ok ? Number(s.ultra_cm||0).toFixed(1)+' cm' : '--') + ' · Cheia (100%): ' + Number(s.ultra_top_cm||25).toFixed(1) + ' cm · Fundo (0%): ' + Number(s.ultra_bot_cm||170).toFixed(1) + ' cm';
 
     if(Array.isArray(s.relays)){
       const papeis = ['Válvula Mestre (SABIÁ)','Zona 1 (SABIÁ)','Zona 2 (SABIÁ)','Bomba 12V Reserva (SABIÁ)'];
